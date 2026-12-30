@@ -8,7 +8,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, Loading, Markdown, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   type ScratchFile,
@@ -200,6 +200,9 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
   const createScratch = useRpc(createScratchFileRpc);
   const syncStream = useRpc(syncWorkspaceStreamRpc);
 
+  const workspaceIdRef = useRef(workspaceId);
+  workspaceIdRef.current = workspaceId;
+
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [newFileName, setNewFileName] = useState("");
   const [briefExpanded, setBriefExpanded] = useState(false);
@@ -229,8 +232,13 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
   }, [currentBriefText]);
 
   const createFileMutation = useMutation({
-    mutationFn: (filename: string) => createScratch({ workspaceId, filename }),
-    onSuccess: (res) => {
+    mutationFn: async (filename: string) => {
+      const targetWorkspaceId = workspaceId;
+      const res = await createScratch({ workspaceId: targetWorkspaceId, filename });
+      return { res, targetWorkspaceId };
+    },
+    onSuccess: ({ res, targetWorkspaceId }) => {
+      if (workspaceIdRef.current !== targetWorkspaceId) return;
       setNewFileName("");
       setNewFileOpen(false);
       void query.refetch();
@@ -656,7 +664,9 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
                 <View
                   onLayout={(e) => {
                     const h = e.nativeEvent.layout.height;
-                    if (h > briefNaturalHeight) setBriefNaturalHeight(h);
+                    if (Math.abs(h - briefNaturalHeight) > 1) {
+                      setBriefNaturalHeight(h);
+                    }
                   }}
                 >
                   <Markdown>{briefTrimmed}</Markdown>

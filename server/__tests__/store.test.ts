@@ -477,4 +477,122 @@ describe("Orphan branch git sync, guards, and offline collision resolution", () 
     assert.doesNotMatch(originTree.stdout, /host-a-big\.bin/);
     assert.doesNotMatch(originTree.stdout, /host-b-big\.bin/);
   });
+
+  test("promoteIfStagingNonEmpty returns null once materialized, optimistic guards prevent stale overwrites, and thread selectors prioritize exact matches", async () => {
+    const tmp = await makeTempDir("streams-guards-");
+    const store = new StreamsStore(join(tmp, "store"));
+    const identity: ProjectIdentity = {
+      repoRoot: join(tmp, "repo"),
+      remoteUrl: null,
+      projectKey: "local/guards",
+      storeSlug: "local--guards",
+      displayName: "guards",
+    };
+    const branchName = "streams/tester";
+    const { storeDir } = await store.ensureProject(identity, branchName);
+
+    // 1. promoteIfStagingNonEmpty returns newly materialized stream once, then null on repeat calls.
+    const { scratchLinkPath } = await store.ensureScratchPath(storeDir, "ws-1");
+    assert.equal(
+      await store.promoteIfStagingNonEmpty({
+        identity,
+        branchName,
+        workspaceId: "ws-1",
+        title: "Guard Stream",
+      }),
+      null,
+    );
+    await writeFile(join(scratchLinkPath, "plan.md"), "# Plan\n", "utf8");
+    const firstPromote = await store.promoteIfStagingNonEmpty({
+      identity,
+      branchName,
+      workspaceId: "ws-1",
+      title: "Guard Stream",
+    });
+    assert.equal(firstPromote?.number, 1);
+    const secondPromote = await store.promoteIfStagingNonEmpty({
+      identity,
+      branchName,
+      workspaceId: "ws-1",
+      title: "Guard Stream",
+    });
+    assert.equal(secondPromote, null);
+
+    // 2. Optimistic concurrency on checkpoint + brief + persisted lastDistilledSeq.
+    await store.upsertThreadCheckpoint({
+      identity,
+      branchName,
+      workspaceId: "ws-1",
+      workspaceTitle: "Guard Stream",
+      agentId: "agent-1",
+      title: "Phase 2 / t2 prep",
+      summary: "Initial distilled checkpoint",
+      notes: "Notes v1",
+      expectedUpdatedAt: null,
+      lastDistilledSeq: 17,
+    });
+    const t1Initial = await store.readThreadContent(storeDir, 1, "agent-1");
+    assert.equal(t1Initial?.entry.lastDistilledSeq, 17);
+
+    // Simulate a manual checkpoint landing while an older distillation is still in-flight.
+    await store.upsertThreadCheckpoint({
+      identity,
+      branchName,
+      workspaceId: "ws-1",
+      workspaceTitle: "Guard Stream",
+      agentId: "agent-1",
+      title: "Phase 2 / t2 prep",
+      summary: "Manual update",
+      notes: "Manual notes v2",
+    });
+    const staleWrite = await store.upsertThreadCheckpoint({
+      identity,
+      branchName,
+      workspaceId: "ws-1",
+      workspaceTitle: "Guard Stream",
+      agentId: "agent-1",
+      title: "Stale title",
+      summary: "Stale summary",
+      notes: "Stale notes",
+      expectedUpdatedAt: t1Initial?.entry.updatedAt ?? null,
+    });
+    assert.equal(staleWrite.skipped, true);
+    const t1After = await store.readThreadContent(storeDir, 1, 1);
+    assert.equal(t1After?.entry.body, "Manual notes v2");
+    assert.equal(t1After?.entry.lastDistilledSeq, 17);
+
+    // Brief optimistic guard.
+    await store.updateBrief({
+      identity,
+      branchName,
+      workspaceId: "ws-1",
+      workspaceTitle: "Guard Stream",
+      content: "# Manual Brief\n",
+    });
+    const staleBrief = await store.updateBrief({
+      identity,
+      branchName,
+      workspaceId: "ws-1",
+      workspaceTitle: "Guard Stream",
+      content: "# Stale Brief\n",
+      expectedContent: "# Guard Stream\n",
+    });
+    assert.equal(staleBrief.skipped, true);
+    assert.equal((await store.readBrief(storeDir, 1)).content.trim(), "# Manual Brief");
+
+    // 3. Exact numeric thread selector beats earlier thread whose title contains "2" / "t2".
+    await store.upsertThreadCheckpoint({
+      identity,
+      branchName,
+      workspaceId: "ws-1",
+      workspaceTitle: "Guard Stream",
+      agentId: "agent-2",
+      title: "Second Thread",
+      summary: "Actual thread 2",
+      notes: "Body 2",
+    });
+    assert.equal((await store.readThreadContent(storeDir, 1, "2"))?.entry.number, 2);
+    assert.equal((await store.readThreadContent(storeDir, 1, "t2"))?.entry.number, 2);
+    assert.equal((await store.readThreadContent(storeDir, 1, "prep"))?.entry.number, 1);
+  });
 });

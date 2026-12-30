@@ -58,6 +58,7 @@ export default function contribute(server: PluginServerContext) {
   const watchersByWorkspace = new Map<string, FSWatcher[]>();
   const watcherKeyByWorkspace = new Map<string, string>();
   const watcherDebounceByWorkspace = new Map<string, NodeJS.Timeout>();
+  const watcherPendingSyncByWorkspace = new Map<string, boolean>();
   const syncTimersByProject = new Map<string, NodeJS.Timeout>();
   const lastSyncWarningByProject = new Map<string, string | null>();
   const identityCache = new Map<string, ProjectIdentity>();
@@ -157,11 +158,12 @@ export default function contribute(server: PluginServerContext) {
           page: { limit: 200, ...(cursor ? { cursor } : {}) },
         });
         for (const entry of page.entries) {
+          const rawParent = entry.agent.labels["paseo.parent-agent-id"]?.trim() ?? "";
           byId.set(entry.agent.id, {
             id: entry.agent.id,
             archivedAt: entry.agent.archivedAt ?? null,
             title: entry.agent.title ?? null,
-            parentAgentId: entry.agent.labels["paseo.parent-agent-id"] ?? null,
+            parentAgentId: rawParent || null,
           });
         }
         if (!page.pageInfo.hasMore || !page.pageInfo.nextCursor) break;
@@ -173,18 +175,38 @@ export default function contribute(server: PluginServerContext) {
     return { byId };
   }
 
-  function resolveRootParentAgentId(
+  async function resolveRootParentAgentId(
+    paseo: PaseoApi,
     agentId: string,
     directParentId: string | null,
     liveAgents: LiveAgentIndex,
-  ): string | null {
-    const firstParent = directParentId ?? liveAgents.byId.get(agentId)?.parentAgentId ?? null;
+  ): Promise<string | null> {
+    const trimmedDirect = directParentId?.trim() || null;
+    const firstParent = trimmedDirect ?? liveAgents.byId.get(agentId)?.parentAgentId ?? null;
     if (!firstParent) return null;
 
     let current = firstParent;
     const seen = new Set<string>([agentId, current]);
     for (let depth = 0; depth < 16; depth += 1) {
-      const next = liveAgents.byId.get(current)?.parentAgentId ?? null;
+      let entry = liveAgents.byId.get(current);
+      if (!entry) {
+        const fetched = await paseo.agents
+          .ref(current)
+          .refresh()
+          .catch(() => null);
+        if (fetched) {
+          const agentRecord = fetched.agent;
+          const fetchedParent = agentRecord.labels["paseo.parent-agent-id"]?.trim() || null;
+          entry = {
+            id: agentRecord.id,
+            archivedAt: agentRecord.archivedAt ?? null,
+            title: agentRecord.title ?? null,
+            parentAgentId: fetchedParent,
+          };
+          liveAgents.byId.set(agentRecord.id, entry);
+        }
+      }
+      const next = entry?.parentAgentId ?? null;
       if (!next || seen.has(next)) break;
       seen.add(next);
       current = next;
@@ -226,7 +248,13 @@ export default function contribute(server: PluginServerContext) {
           } else {
             lastSyncWarningByProject.set(identity.projectKey, null);
           }
-          notifyWorkspace(workspaceId);
+          const toNotify = new Set<string>([workspaceId]);
+          for (const item of res.renumbered ?? []) {
+            toNotify.add(item.workspaceId);
+          }
+          for (const wsId of toNotify) {
+            notifyWorkspace(wsId);
+          }
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           lastSyncWarningByProject.set(identity.projectKey, msg);
@@ -240,6 +268,7 @@ export default function contribute(server: PluginServerContext) {
   function closeWatchers(workspaceId: string): void {
     clearTimeout(watcherDebounceByWorkspace.get(workspaceId));
     watcherDebounceByWorkspace.delete(workspaceId);
+    watcherPendingSyncByWorkspace.delete(workspaceId);
     watcherKeyByWorkspace.delete(workspaceId);
     const watchers = watchersByWorkspace.get(workspaceId);
     if (!watchers) return;
@@ -269,9 +298,14 @@ export default function contribute(server: PluginServerContext) {
     const watchers: FSWatcher[] = [];
 
     const triggerDebouncedChange = (shouldSync: boolean) => {
+      if (shouldSync) {
+        watcherPendingSyncByWorkspace.set(params.workspaceId, true);
+      }
       clearTimeout(watcherDebounceByWorkspace.get(params.workspaceId));
       const timer = setTimeout(() => {
         watcherDebounceByWorkspace.delete(params.workspaceId);
+        const pendingSync = watcherPendingSyncByWorkspace.get(params.workspaceId) ?? false;
+        watcherPendingSyncByWorkspace.delete(params.workspaceId);
         void (async () => {
           try {
             const branchName = await getBranchName();
@@ -290,7 +324,7 @@ export default function contribute(server: PluginServerContext) {
                 streamDir: nextStreamDir,
               });
             }
-            if (shouldSync) {
+            if (pendingSync) {
               scheduleProjectSync(
                 params.identity,
                 params.workspaceId,
@@ -341,6 +375,7 @@ export default function contribute(server: PluginServerContext) {
     await settingsReady;
     const info = await resolveWorkspaceInfo(paseo, workspaceId);
     if (!info || !info.projectRoot) {
+      closeWatchers(workspaceId);
       return {
         enabled: false,
         projectRoot: null,
@@ -366,6 +401,7 @@ export default function contribute(server: PluginServerContext) {
     const branchName = await getBranchName();
 
     if (!enabled) {
+      closeWatchers(workspaceId);
       return {
         enabled: false,
         projectRoot: info.projectRoot,
@@ -485,8 +521,13 @@ export default function contribute(server: PluginServerContext) {
     const brief = stream ? (await store.readBrief(storeDir, stream.number)).content : "";
     const siblingStreams = await store.listStreamSummaries(storeDir);
 
-    const directParentId = request.labels["paseo.parent-agent-id"] ?? null;
-    const rootParentAgentId = resolveRootParentAgentId(request.agentId, directParentId, liveAgents);
+    const directParentId = request.labels["paseo.parent-agent-id"]?.trim() || null;
+    const rootParentAgentId = await resolveRootParentAgentId(
+      paseo,
+      request.agentId,
+      directParentId,
+      liveAgents,
+    );
     let parentThread: ParentThreadContext | null = null;
     if (rootParentAgentId) {
       const matched = threads.find((t) => t.agentId === rootParentAgentId) ?? null;
@@ -526,6 +567,8 @@ export default function contribute(server: PluginServerContext) {
         getLiveAgentsIndex(paseo, targetWorkspaceId ?? request.workspaceId!),
       onManualCheckpoint: (agentId) => {
         manualCheckpointThisTurn.add(agentId);
+        clearTimeout(distillTimersByAgent.get(agentId));
+        distillTimersByAgent.delete(agentId);
       },
       onMutated: (wsId, reason) => {
         notifyWorkspace(wsId);
@@ -670,10 +713,13 @@ export default function contribute(server: PluginServerContext) {
       scheduleProjectSync(identity, agent.workspaceId, `materialize s${promoted.number}`);
     }
 
-    if (agent.parentAgentId || outcome.kind !== "completed" || !currentSettings.autoDistill) return;
+    if (agent.parentAgentId) return;
 
     if (hadManualCheckpoint) {
-      // Agent already wrote an explicit checkpoint this turn; advance watermark without duplicating work.
+      // Agent already wrote an explicit checkpoint this turn; cancel any pending distill and advance watermark
+      // regardless of turn outcome so the manually checkpointed work is not re-distilled later.
+      clearTimeout(distillTimersByAgent.get(agent.id));
+      distillTimersByAgent.delete(agent.id);
       try {
         const tail = await paseo.agents.ref(agent.id).timeline.refetch({ direction: "tail", limit: 1 });
         const maxSeq = tail.entries.reduce((max, e) => (e.seqEnd > max ? e.seqEnd : max), 0);
@@ -685,6 +731,8 @@ export default function contribute(server: PluginServerContext) {
       }
       return;
     }
+
+    if (outcome.kind !== "completed" || !currentSettings.autoDistill) return;
 
     scheduleDistillation({
       paseo,
@@ -730,6 +778,8 @@ export default function contribute(server: PluginServerContext) {
 
     const storeDir = store.projectStoreDir(identity.storeSlug);
     const changed = await store.markThreadArchived(storeDir, agent.workspaceId, agent.id);
+    lastDistilledSeqByAgent.delete(agent.id);
+    distillRerunArchivedByAgent.delete(agent.id);
     if (changed) {
       notifyWorkspace(agent.workspaceId);
       scheduleProjectSync(identity, agent.workspaceId, `archive thread ${agent.id.slice(0, 8)}`);
@@ -738,6 +788,7 @@ export default function contribute(server: PluginServerContext) {
 
   const removeWorkspaceArchiveHook = server.addHook("workspace.archive.after", async ({ workspace }, { paseo }) => {
     closeWatchers(workspace.id);
+    revisionByWorkspace.delete(workspace.id);
     await settingsReady;
     const projList = await paseo.projects.list();
     const proj = projList.projects.find((p) => p.projectId === workspace.projectId);
@@ -859,7 +910,13 @@ export default function contribute(server: PluginServerContext) {
       identity.projectKey,
       res.status === "blocked" || res.status === "error" ? res.message : null,
     );
-    notifyWorkspace(workspaceId);
+    const toNotify = new Set<string>([workspaceId]);
+    for (const item of res.renumbered ?? []) {
+      toNotify.add(item.workspaceId);
+    }
+    for (const wsId of toNotify) {
+      notifyWorkspace(wsId);
+    }
     return { status: res.status, message: res.message };
   });
 

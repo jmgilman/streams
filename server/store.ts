@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
   lstat,
@@ -57,6 +58,7 @@ interface ParsedThreadFile {
   status: "active" | "archived";
   createdAt: string;
   updatedAt: string;
+  lastDistilledSeq?: number;
   body: string;
 }
 
@@ -82,7 +84,7 @@ function parseThreadNumber(fileName: string): number | null {
 }
 
 function serializeThreadFile(data: ParsedThreadFile): string {
-  const fm = [
+  const fmLines = [
     "---",
     `number: ${data.number}`,
     `agentId: ${JSON.stringify(data.agentId)}`,
@@ -92,8 +94,12 @@ function serializeThreadFile(data: ParsedThreadFile): string {
     `status: ${JSON.stringify(data.status)}`,
     `createdAt: ${JSON.stringify(data.createdAt)}`,
     `updatedAt: ${JSON.stringify(data.updatedAt)}`,
-    "---",
-  ].join("\n");
+  ];
+  if (typeof data.lastDistilledSeq === "number" && data.lastDistilledSeq > 0) {
+    fmLines.push(`lastDistilledSeq: ${data.lastDistilledSeq}`);
+  }
+  fmLines.push("---");
+  const fm = fmLines.join("\n");
   const cleanBody = data.body.trim();
   return cleanBody ? `${fm}\n\n${cleanBody}\n` : `${fm}\n`;
 }
@@ -117,6 +123,7 @@ export function parseThreadMarkdown(raw: string, fallbackNumber: number): Parsed
     }
   }
   const parsedNum = Number.parseInt(meta.number ?? "", 10);
+  const parsedSeq = Number.parseInt(meta.lastDistilledSeq ?? "", 10);
   return {
     number: Number.isFinite(parsedNum) && parsedNum > 0 ? parsedNum : fallbackNumber,
     agentId: meta.agentId ?? "",
@@ -126,6 +133,7 @@ export function parseThreadMarkdown(raw: string, fallbackNumber: number): Parsed
     status: meta.status === "archived" ? "archived" : "active",
     createdAt: meta.createdAt || new Date(0).toISOString(),
     updatedAt: meta.updatedAt || new Date(0).toISOString(),
+    ...(Number.isFinite(parsedSeq) && parsedSeq > 0 ? { lastDistilledSeq: parsedSeq } : {}),
     body,
   };
 }
@@ -150,9 +158,14 @@ function sanitizeFilename(input: string): string {
 
 async function replaceSymlink(linkPath: string, targetPath: string): Promise<void> {
   await mkdir(resolve(linkPath, ".."), { recursive: true });
-  const tmpLink = `${linkPath}.tmp.${process.pid}.${Date.now()}`;
-  await symlink(targetPath, tmpLink);
-  await rename(tmpLink, linkPath);
+  const tmpLink = `${linkPath}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
+  try {
+    await symlink(targetPath, tmpLink);
+    await rename(tmpLink, linkPath);
+  } catch (error) {
+    await unlink(tmpLink).catch(() => {});
+    throw error;
+  }
 }
 
 async function moveDirContents(srcDir: string, destDir: string): Promise<void> {
@@ -227,19 +240,21 @@ export class StreamsStore {
     physicalScratchDir: string;
     stream: StreamMeta | null;
   }> {
-    const existing = await this.findStreamByWorkspace(storeDir, workspaceId);
-    const linkPath = this.activeScratchLink(workspaceId);
-    if (existing) {
-      const physical = join(storeDir, formatStreamDir(existing.number), "scratch");
-      await mkdir(physical, { recursive: true });
-      await replaceSymlink(linkPath, physical);
-      return { scratchLinkPath: linkPath, physicalScratchDir: physical, stream: existing };
-    }
+    return this.withProjectLock(storeDir, async () => {
+      const existing = await this.findStreamByWorkspace(storeDir, workspaceId);
+      const linkPath = this.activeScratchLink(workspaceId);
+      if (existing) {
+        const physical = join(storeDir, formatStreamDir(existing.number), "scratch");
+        await mkdir(physical, { recursive: true });
+        await replaceSymlink(linkPath, physical);
+        return { scratchLinkPath: linkPath, physicalScratchDir: physical, stream: existing };
+      }
 
-    const staging = this.stagingScratchDir(workspaceId);
-    await mkdir(staging, { recursive: true });
-    await replaceSymlink(linkPath, staging);
-    return { scratchLinkPath: linkPath, physicalScratchDir: staging, stream: null };
+      const staging = this.stagingScratchDir(workspaceId);
+      await mkdir(staging, { recursive: true });
+      await replaceSymlink(linkPath, staging);
+      return { scratchLinkPath: linkPath, physicalScratchDir: staging, stream: null };
+    });
   }
 
   async listStreams(storeDir: string): Promise<StreamMeta[]> {
@@ -354,14 +369,16 @@ export class StreamsStore {
     title: string;
   }): Promise<StreamMeta | null> {
     const storeDir = this.projectStoreDir(params.identity.storeSlug);
-    const existing = await this.findStreamByWorkspace(storeDir, params.workspaceId);
-    if (existing) return existing;
+    return this.withProjectLock(storeDir, async () => {
+      const existing = await this.findStreamByWorkspace(storeDir, params.workspaceId);
+      if (existing) return null;
 
-    const staging = this.stagingScratchDir(params.workspaceId);
-    if (!existsSync(staging)) return null;
-    const files = await this.listScratchFiles(staging);
-    if (files.length === 0) return null;
-    return this.materializeStream(params);
+      const staging = this.stagingScratchDir(params.workspaceId);
+      if (!existsSync(staging)) return null;
+      const files = await this.listScratchFiles(staging);
+      if (files.length === 0) return null;
+      return this.materializeStreamUnlocked({ ...params, storeDir });
+    });
   }
 
   async syncStreamTitle(storeDir: string, workspaceId: string, title: string): Promise<void> {
@@ -426,7 +443,8 @@ export class StreamsStore {
     workspaceId: string;
     workspaceTitle: string;
     content: string;
-  }): Promise<{ stream: StreamMeta; path: string; lineCount: number }> {
+    expectedContent?: string;
+  }): Promise<{ stream: StreamMeta; path: string; lineCount: number; skipped?: boolean }> {
     const storeDir = this.projectStoreDir(params.identity.storeSlug);
     return this.withProjectLock(storeDir, async () => {
       const stream = await this.materializeStreamUnlocked({
@@ -437,6 +455,14 @@ export class StreamsStore {
         title: params.workspaceTitle,
       });
       const path = join(storeDir, formatStreamDir(stream.number), "brief.md");
+      if (params.expectedContent !== undefined) {
+        const current = existsSync(path) ? await readFile(path, "utf8") : "";
+        if (current.trim() !== params.expectedContent.trim()) {
+          const lineCount = current.trim() ? current.trim().split(/\r?\n/).length : 0;
+          return { stream, path, lineCount, skipped: true };
+        }
+      }
+
       const normalized = `${params.content.trim()}\n`;
       await writeFile(path, normalized, "utf8");
 
@@ -510,7 +536,9 @@ export class StreamsStore {
     summary: string;
     notes: string;
     status?: "active" | "archived";
-  }): Promise<{ stream: StreamMeta; threadNumber: number; filePath: string }> {
+    expectedUpdatedAt?: string | null;
+    lastDistilledSeq?: number;
+  }): Promise<{ stream: StreamMeta; threadNumber: number; filePath: string; skipped?: boolean }> {
     const storeDir = this.projectStoreDir(params.identity.storeSlug);
     return this.withProjectLock(storeDir, async () => {
       const stream = await this.materializeStreamUnlocked({
@@ -539,9 +567,29 @@ export class StreamsStore {
         }
       }
 
-      const now = new Date().toISOString();
+      if (params.expectedUpdatedAt !== undefined) {
+        const currentUpdatedAt = matched?.parsed.updatedAt ?? null;
+        if (currentUpdatedAt !== params.expectedUpdatedAt) {
+          return {
+            stream,
+            threadNumber: matched?.num ?? maxNum + 1,
+            filePath: matched?.filePath ?? join(threadsDir, formatThreadFile(maxNum + 1)),
+            skipped: true,
+          };
+        }
+      }
+
+      const nowMs = Date.now();
+      const prevMs = matched ? Date.parse(matched.parsed.updatedAt) : NaN;
+      const now = new Date(
+        Number.isFinite(prevMs) && nowMs <= prevMs ? prevMs + 1 : nowMs,
+      ).toISOString();
       const threadNumber = matched ? matched.num : maxNum + 1;
       const filePath = matched ? matched.filePath : join(threadsDir, formatThreadFile(threadNumber));
+      const nextSeq = Math.max(
+        params.lastDistilledSeq ?? 0,
+        matched?.parsed.lastDistilledSeq ?? 0,
+      );
       const doc: ParsedThreadFile = {
         number: threadNumber,
         agentId: params.agentId,
@@ -551,6 +599,7 @@ export class StreamsStore {
         status: params.status ?? matched?.parsed.status ?? "active",
         createdAt: matched?.parsed.createdAt || now,
         updatedAt: now,
+        ...(nextSeq > 0 ? { lastDistilledSeq: nextSeq } : {}),
         body: params.notes,
       };
 
@@ -604,30 +653,42 @@ export class StreamsStore {
     if (!existsSync(threadsDir)) return null;
     const entries = await readdir(threadsDir, { withFileTypes: true });
 
-    const numMatch = /^t?(\d+)$/i.exec(rawSelector);
-    const selectorNum = numMatch ? Number.parseInt(numMatch[1], 10) : null;
-
+    const candidates: Array<{ entry: ParsedThreadFile; filePath: string; raw: string }> = [];
     for (const entry of entries) {
       if (!entry.isFile()) continue;
       const num = parseThreadNumber(entry.name);
       if (num === null) continue;
       const filePath = join(threadsDir, entry.name);
-      const raw = await readFile(filePath, "utf8");
-      const parsed = parseThreadMarkdown(raw, num);
-      if (
-        (selectorNum !== null && parsed.number === selectorNum) ||
-        parsed.agentId.toLowerCase() === rawSelector ||
-        parsed.title.toLowerCase().includes(rawSelector)
-      ) {
-        return { entry: parsed, filePath, raw };
+      try {
+        const raw = await readFile(filePath, "utf8");
+        candidates.push({ entry: parseThreadMarkdown(raw, num), filePath, raw });
+      } catch {
+        // Skip vanished/unreadable thread file.
       }
     }
-    return null;
+    candidates.sort((a, b) => a.entry.number - b.entry.number);
+
+    const numMatch = /^t?(\d+)$/i.exec(rawSelector);
+    const selectorNum = numMatch ? Number.parseInt(numMatch[1], 10) : null;
+    if (selectorNum !== null) {
+      const exactNum = candidates.find((c) => c.entry.number === selectorNum);
+      if (exactNum) return exactNum;
+    }
+
+    const exactAgent = candidates.find((c) => c.entry.agentId.toLowerCase() === rawSelector);
+    if (exactAgent) return exactAgent;
+
+    return candidates.find((c) => c.entry.title.toLowerCase().includes(rawSelector)) ?? null;
   }
 
   async listScratchFiles(scratchDir: string, baseDir = scratchDir): Promise<ScratchFile[]> {
     if (!existsSync(scratchDir)) return [];
-    const entries = await readdir(scratchDir, { withFileTypes: true });
+    let entries;
+    try {
+      entries = await readdir(scratchDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
     const files: ScratchFile[] = [];
     for (const entry of entries) {
       if (entry.name.startsWith(".DS_Store")) continue;
@@ -644,7 +705,12 @@ export class StreamsStore {
         }
         files.push(...(await this.listScratchFiles(absPath, baseDir)));
       } else if (entry.isFile()) {
-        const info = await stat(absPath);
+        let info;
+        try {
+          info = await stat(absPath);
+        } catch {
+          continue;
+        }
         const relPath = relative(baseDir, absPath).replaceAll("\\", "/");
         files.push({
           name: basename(absPath),

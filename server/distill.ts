@@ -1,7 +1,7 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
-import type { ProjectIdentity } from "./git";
+import { type ProjectIdentity, getHostLabel } from "./git";
 import type { StreamsStore } from "./store";
 
 const MAX_DIGEST_CHARS = 16_000;
@@ -359,20 +359,6 @@ export async function distillAgentThread(params: {
     markArchived = false,
   } = params;
 
-  const timeline = await paseo.agents.ref(agentId).timeline.refetch({
-    direction: "tail",
-    limit: 40,
-    wholeTurns: true,
-  });
-
-  const digest = formatTimelineDigest(timeline.entries, afterSeq);
-  if (digest.entryCount === 0) {
-    return { status: "skipped", reason: "no-new-entries", maxSeq: digest.maxSeq };
-  }
-  if (!isDigestSubstantive(digest)) {
-    return { status: "skipped", reason: "trivial", maxSeq: digest.maxSeq };
-  }
-
   const storeDir = store.projectStoreDir(identity.storeSlug);
   const existingStream = await store.findStreamByWorkspace(storeDir, workspaceId);
   const currentBrief = existingStream
@@ -381,6 +367,26 @@ export async function distillAgentThread(params: {
   const existingThreadDoc = existingStream
     ? await store.readThreadContent(storeDir, existingStream.number, agentId)
     : null;
+  const persistedSeq =
+    existingThreadDoc && existingThreadDoc.entry.originHost === getHostLabel()
+      ? (existingThreadDoc.entry.lastDistilledSeq ?? 0)
+      : 0;
+  const effectiveAfterSeq = Math.max(afterSeq, persistedSeq);
+  const expectedThreadUpdatedAt = existingThreadDoc?.entry.updatedAt ?? null;
+
+  const timeline = await paseo.agents.ref(agentId).timeline.refetch({
+    direction: "tail",
+    limit: 40,
+    wholeTurns: true,
+  });
+
+  const digest = formatTimelineDigest(timeline.entries, effectiveAfterSeq);
+  if (digest.entryCount === 0) {
+    return { status: "skipped", reason: "no-new-entries", maxSeq: Math.max(effectiveAfterSeq, digest.maxSeq) };
+  }
+  if (!isDigestSubstantive(digest)) {
+    return { status: "skipped", reason: "trivial", maxSeq: Math.max(effectiveAfterSeq, digest.maxSeq) };
+  }
 
   const distillConfig = await resolveDistillConfig({
     paseo,
@@ -433,7 +439,7 @@ export async function distillAgentThread(params: {
       return {
         status: "error",
         reason: finish.error || `distiller ${finish.status}`,
-        maxSeq: afterSeq,
+        maxSeq: effectiveAfterSeq,
       };
     }
     rawResponse = finish.lastMessage ?? "";
@@ -455,7 +461,7 @@ export async function distillAgentThread(params: {
 
   const parsed = parseDistillationOutput(rawResponse);
   if (!parsed) {
-    return { status: "error", reason: "invalid-json", maxSeq: afterSeq };
+    return { status: "error", reason: "invalid-json", maxSeq: effectiveAfterSeq };
   }
   if (parsed.skip || !parsed.thread) {
     return { status: "skipped", reason: "model-skip", maxSeq: digest.maxSeq };
@@ -471,18 +477,29 @@ export async function distillAgentThread(params: {
     summary: parsed.thread.summary.trim(),
     notes: parsed.thread.notes.trim(),
     ...(markArchived ? { status: "archived" as const } : {}),
+    expectedUpdatedAt: expectedThreadUpdatedAt,
+    lastDistilledSeq: digest.maxSeq,
   });
+
+  if (saved.skipped) {
+    return {
+      status: "skipped",
+      reason: "superseded-by-newer-checkpoint",
+      maxSeq: effectiveAfterSeq,
+    };
+  }
 
   let updatedBrief = false;
   if (parsed.brief && parsed.brief.trim()) {
-    await store.updateBrief({
+    const briefRes = await store.updateBrief({
       identity,
       branchName,
       workspaceId,
       workspaceTitle,
       content: parsed.brief,
+      expectedContent: currentBrief,
     });
-    updatedBrief = true;
+    updatedBrief = !briefRes.skipped;
   }
 
   return {
