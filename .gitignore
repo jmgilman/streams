@@ -1,0 +1,6 @@
+# Managed by Streams
+.DS_Store
+**/node_modules/
+**/__pycache__/
+**/.venv/
+**/target/
