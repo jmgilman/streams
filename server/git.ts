@@ -240,14 +240,27 @@ export async function ensureOrphanStore(params: {
     await mkdir(parent, { recursive: true });
 
     if (!existsSync(storeDir)) {
-      const cloneRes = await runGit(
+      const remoteCheck = await runGit(
         parent,
-        ["clone", "--single-branch", "--branch", branchName, identity.remoteUrl, storeDir],
-        30_000,
+        ["ls-remote", "--heads", identity.remoteUrl, `refs/heads/${branchName}`],
+        15_000,
       );
-      if (cloneRes.exitCode === 0) {
-        await ensureProjectConfig(storeDir, identity);
-        return { hasGit: true, hasRemote: true };
+      if (remoteCheck.exitCode === 0 && remoteCheck.stdout.length > 0) {
+        const cloneRes = await runGit(
+          parent,
+          ["clone", "--single-branch", "--branch", branchName, identity.remoteUrl, storeDir],
+          30_000,
+        );
+        if (cloneRes.exitCode === 0) {
+          await ensureProjectConfig(storeDir, identity);
+          return { hasGit: true, hasRemote: true };
+        }
+        throw new Error(`git clone of ${branchName} failed: ${cloneRes.stderr || cloneRes.stdout}`);
+      }
+      if (remoteCheck.exitCode !== 0) {
+        console.warn(
+          `[streams] remote unreachable while initializing ${identity.displayName} (${remoteCheck.stderr || "offline"}); initializing local orphan store`,
+        );
       }
     }
 
@@ -259,7 +272,7 @@ export async function ensureOrphanStore(params: {
     await runGit(storeDir, ["checkout", "--orphan", branchName]);
     await runGit(storeDir, ["remote", "add", "origin", identity.remoteUrl]);
     await ensureProjectConfig(storeDir, identity);
-    await ensureManagedGitignore(storeDir, []);
+    await ensureManagedGitignore(storeDir);
     await runGit(storeDir, ["add", "project.json", ".gitignore"]);
     await ensureGitIdentity(storeDir);
     await runGit(storeDir, ["commit", "-m", "chore(streams): initialize streams branch"]);
@@ -272,6 +285,15 @@ export async function ensureOrphanStore(params: {
   } else if (originRes.stdout !== identity.remoteUrl) {
     await runGit(storeDir, ["remote", "set-url", "origin", identity.remoteUrl]);
   }
+
+  const headRef = await runGit(storeDir, ["symbolic-ref", "--short", "HEAD"]);
+  if (headRef.exitCode === 0 && headRef.stdout && headRef.stdout !== branchName) {
+    const renameRes = await runGit(storeDir, ["branch", "-M", headRef.stdout, branchName]);
+    if (renameRes.exitCode !== 0) {
+      console.warn(`[streams] failed to switch store branch to ${branchName}: ${renameRes.stderr}`);
+    }
+  }
+
   await ensureProjectConfig(storeDir, identity);
   return { hasGit: true, hasRemote: true };
 }
@@ -304,7 +326,7 @@ async function collectFiles(rootDir: string, baseDir = rootDir): Promise<string[
   return results;
 }
 
-async function ensureManagedGitignore(storeDir: string, extraIgnores: string[]): Promise<void> {
+async function ensureManagedGitignore(storeDir: string): Promise<void> {
   const lines = [
     "# Managed by Streams",
     ".DS_Store",
@@ -312,7 +334,6 @@ async function ensureManagedGitignore(storeDir: string, extraIgnores: string[]):
     "**/__pycache__/",
     "**/.venv/",
     "**/target/",
-    ...Array.from(new Set(extraIgnores)).sort(),
   ];
   const content = `${lines.join("\n")}\n`;
   const ignorePath = join(storeDir, ".gitignore");
@@ -322,13 +343,32 @@ async function ensureManagedGitignore(storeDir: string, extraIgnores: string[]):
   }
 }
 
-export async function scanFilesForSecrets(storeDir: string, relPaths: string[]): Promise<string[]> {
+async function ensureLocalExclude(storeDir: string, localOnlyIgnores: string[]): Promise<void> {
+  const infoDir = join(storeDir, ".git", "info");
+  await mkdir(infoDir, { recursive: true });
+  const excludePath = join(infoDir, "exclude");
+  const lines = [
+    "# Managed by Streams (host-local scratch excludes)",
+    ...Array.from(new Set(localOnlyIgnores)).sort(),
+  ];
+  const content = `${lines.join("\n")}\n`;
+  const existing = existsSync(excludePath) ? await readFile(excludePath, "utf8") : null;
+  if (existing !== content) {
+    await writeFile(excludePath, content, "utf8");
+  }
+}
+
+export async function scanFilesForSecrets(
+  storeDir: string,
+  relPaths: string[],
+  maxScanBytes = 2 * 1024 * 1024,
+): Promise<string[]> {
   const flagged: string[] = [];
   for (const relPath of relPaths) {
     const abs = join(storeDir, relPath);
     try {
       const info = await stat(abs);
-      if (info.size === 0 || info.size > 512 * 1024) continue;
+      if (info.size === 0 || info.size > maxScanBytes) continue;
       const buf = await readFile(abs);
       if (buf.includes(0)) continue;
       const text = buf.toString("utf8");
@@ -429,16 +469,27 @@ export async function syncOrphanStore(params: {
   const candidateFiles: string[] = [];
   for (const relPath of allFiles) {
     if (relPath === ".gitignore") continue;
-    const info = await stat(join(storeDir, relPath));
-    if (relPath.includes("/scratch/") && isLocalOnlyScratchPath(relPath, info.size, maxFileBytes)) {
+    let size: number;
+    try {
+      const info = await stat(join(storeDir, relPath));
+      size = info.size;
+    } catch {
+      // File may have vanished between collectFiles and stat.
+      continue;
+    }
+    if (relPath.includes("/scratch/") && isLocalOnlyScratchPath(relPath, size, maxFileBytes)) {
       localOnlyIgnores.push(relPath);
     } else {
       candidateFiles.push(relPath);
     }
   }
-  await ensureManagedGitignore(storeDir, localOnlyIgnores);
+  await ensureManagedGitignore(storeDir);
+  await ensureLocalExclude(storeDir, localOnlyIgnores);
+  if (localOnlyIgnores.length > 0) {
+    await runGit(storeDir, ["rm", "--cached", "--ignore-unmatch", "--", ...localOnlyIgnores]);
+  }
 
-  const secretFiles = await scanFilesForSecrets(storeDir, candidateFiles);
+  const secretFiles = await scanFilesForSecrets(storeDir, candidateFiles, maxFileBytes);
   if (secretFiles.length > 0) {
     return {
       status: "blocked",
@@ -505,13 +556,13 @@ export async function syncOrphanStore(params: {
         };
       }
     } else {
-      // Both hosts initialized the orphan branch independently; merge their disjoint stream folders cleanly.
+      // Both hosts initialized the orphan branch independently; merge disjoint stream folders while preferring canonical remote root files.
       const mergeRes = await runGit(storeDir, [
         "merge",
         "--allow-unrelated-histories",
         "--no-edit",
         "-X",
-        "ours",
+        "theirs",
         `origin/${branchName}`,
       ]);
       if (mergeRes.exitCode !== 0) {

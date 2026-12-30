@@ -6,10 +6,10 @@ import type { LiveAgentIndex, StreamsStore } from "./store";
 export interface StreamToolDeps {
   store: StreamsStore;
   identity: ProjectIdentity;
-  branchName: string;
+  getBranchName: () => Promise<string>;
   workspaceId: string;
   getWorkspaceTitle: () => Promise<string>;
-  getLiveAgents: () => Promise<LiveAgentIndex>;
+  getLiveAgents: (targetWorkspaceId?: string) => Promise<LiveAgentIndex>;
   onMutated: (workspaceId: string, reason: string) => void;
   onManualCheckpoint?: (agentId: string) => void;
 }
@@ -18,14 +18,13 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
   const {
     store,
     identity,
-    branchName,
+    getBranchName,
     workspaceId,
     getWorkspaceTitle,
     getLiveAgents,
     onMutated,
     onManualCheckpoint,
   } = deps;
-  const storeDir = store.projectStoreDir(identity.storeSlug);
 
   const checkpointTool = defineAgentTool({
     name: "stream_checkpoint",
@@ -38,7 +37,7 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
       notes: z.string().min(1).describe("Refined markdown continuation notes for this thread."),
     }),
     async execute(input, ctx) {
-      const workspaceTitle = await getWorkspaceTitle();
+      const [workspaceTitle, branchName] = await Promise.all([getWorkspaceTitle(), getBranchName()]);
       const title = input.title || ctx.agent.title || "Thread";
       const res = await store.upsertThreadCheckpoint({
         identity,
@@ -72,7 +71,7 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
       content: z.string().min(1).describe("Full markdown content for brief.md (<= 60 lines)."),
     }),
     async execute(input) {
-      const workspaceTitle = await getWorkspaceTitle();
+      const [workspaceTitle, branchName] = await Promise.all([getWorkspaceTitle(), getBranchName()]);
       const res = await store.updateBrief({
         identity,
         branchName,
@@ -103,6 +102,7 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
       streamNumber: z.number().int().positive().optional().describe("Optional stream number; defaults to the current stream."),
     }),
     async execute(input) {
+      const storeDir = store.projectStoreDir(identity.storeSlug);
       let targetStreamNumber = input.streamNumber;
       if (!targetStreamNumber) {
         const cur = await store.findStreamByWorkspace(storeDir, workspaceId);
@@ -139,7 +139,14 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
       streamNumber: z.number().int().positive().describe("Stream number to inspect (e.g. 16)."),
     }),
     async execute(input) {
-      const liveAgents = await getLiveAgents();
+      const storeDir = store.projectStoreDir(identity.storeSlug);
+      const targetStream = (await store.listStreams(storeDir)).find(
+        (s) => s.number === input.streamNumber,
+      );
+      if (!targetStream) {
+        return { text: `Stream #${input.streamNumber} not found in ${identity.displayName}.`, isError: true };
+      }
+      const liveAgents = await getLiveAgents(targetStream.workspaceId);
       const detail = await store.getStreamDetail({
         storeDir,
         projectRoot: identity.repoRoot,
@@ -194,6 +201,7 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
       limit: z.number().int().min(1).max(50).optional().describe("Maximum hits to return (default 15)."),
     }),
     async execute(input) {
+      const storeDir = store.projectStoreDir(identity.storeSlug);
       const hits = await store.searchStreams(storeDir, input.query, {
         includeArchived: input.includeArchived ?? true,
         limit: input.limit ?? 15,

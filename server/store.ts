@@ -138,7 +138,8 @@ function briefExcerpt(brief: string): string {
 
 function sanitizeFilename(input: string): string {
   const cleaned = input.trim().replace(/^\/+/, "").replaceAll("\\", "/");
-  if (!cleaned || cleaned.includes("..")) {
+  const segments = cleaned.split("/");
+  if (!cleaned || segments.some((s) => s === "" || s === "." || s === "..")) {
     throw new Error(`Invalid scratch filename: ${input}`);
   }
   return cleaned;
@@ -161,13 +162,26 @@ async function moveDirContents(srcDir: string, destDir: string): Promise<void> {
 }
 
 export class StreamsStore {
-  readonly rootDir: string;
-  readonly maxSyncFileBytes: number;
+  private _rootDir: string;
+  private _maxSyncFileBytes: number;
   private readonly projectLocks = new Map<string, Promise<unknown>>();
 
   constructor(storeRoot: string, maxSyncFileBytes = 2 * 1024 * 1024) {
-    this.rootDir = expandHome(storeRoot);
-    this.maxSyncFileBytes = maxSyncFileBytes;
+    this._rootDir = expandHome(storeRoot);
+    this._maxSyncFileBytes = maxSyncFileBytes;
+  }
+
+  get rootDir(): string {
+    return this._rootDir;
+  }
+
+  get maxSyncFileBytes(): number {
+    return this._maxSyncFileBytes;
+  }
+
+  updateConfig(storeRoot: string, maxSyncFileBytes: number): void {
+    this._rootDir = expandHome(storeRoot);
+    this._maxSyncFileBytes = maxSyncFileBytes;
   }
 
   projectStoreDir(storeSlug: string): string {
@@ -199,7 +213,7 @@ export class StreamsStore {
     branchName: string,
   ): Promise<{ storeDir: string; hasGit: boolean; hasRemote: boolean }> {
     const storeDir = this.projectStoreDir(identity.storeSlug);
-    const res = await this.withProjectLock(identity.projectKey, () =>
+    const res = await this.withProjectLock(storeDir, () =>
       ensureOrphanStore({ storeDir, identity, branchName }),
     );
     return { storeDir, ...res };
@@ -261,64 +275,73 @@ export class StreamsStore {
     }
   }
 
+  private async materializeStreamUnlocked(params: {
+    storeDir: string;
+    identity: ProjectIdentity;
+    branchName: string;
+    workspaceId: string;
+    title: string;
+  }): Promise<StreamMeta> {
+    const { storeDir, identity, branchName, workspaceId, title } = params;
+    await ensureOrphanStore({ storeDir, identity, branchName });
+    const existing = await this.findStreamByWorkspace(storeDir, workspaceId);
+    if (existing) {
+      if (title && title !== existing.title) {
+        existing.title = title;
+        existing.updatedAt = new Date().toISOString();
+        await writeFile(
+          join(storeDir, formatStreamDir(existing.number), "stream.json"),
+          `${JSON.stringify(existing, null, 2)}\n`,
+          "utf8",
+        );
+      }
+      return existing;
+    }
+
+    const all = await this.listStreams(storeDir);
+    const nextNum = all.reduce((max, s) => Math.max(max, s.number), 0) + 1;
+    const streamDir = join(storeDir, formatStreamDir(nextNum));
+    const scratchDir = join(streamDir, "scratch");
+    const threadsDir = join(streamDir, "threads");
+    await mkdir(scratchDir, { recursive: true });
+    await mkdir(threadsDir, { recursive: true });
+
+    const staging = this.stagingScratchDir(workspaceId);
+    if (existsSync(staging)) {
+      await moveDirContents(staging, scratchDir);
+      await rm(join(this.rootDir, ".staging", workspaceId), { recursive: true, force: true });
+    }
+    await replaceSymlink(this.activeScratchLink(workspaceId), scratchDir);
+
+    const now = new Date().toISOString();
+    const meta: StreamMeta = {
+      number: nextNum,
+      workspaceId,
+      title: title || `Stream ${nextNum}`,
+      status: "active",
+      originHost: getHostLabel(),
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+    };
+    await writeFile(join(streamDir, "stream.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+    const briefPath = join(streamDir, "brief.md");
+    if (!existsSync(briefPath)) {
+      await writeFile(briefPath, `# ${meta.title}\n`, "utf8");
+    }
+    return meta;
+  }
+
   async materializeStream(params: {
     identity: ProjectIdentity;
     branchName: string;
     workspaceId: string;
     title: string;
   }): Promise<StreamMeta> {
-    const { identity, branchName, workspaceId, title } = params;
-    const storeDir = this.projectStoreDir(identity.storeSlug);
-
-    return this.withProjectLock(identity.projectKey, async () => {
-      await ensureOrphanStore({ storeDir, identity, branchName });
-      const existing = await this.findStreamByWorkspace(storeDir, workspaceId);
-      if (existing) {
-        if (title && title !== existing.title) {
-          existing.title = title;
-          existing.updatedAt = new Date().toISOString();
-          await writeFile(
-            join(storeDir, formatStreamDir(existing.number), "stream.json"),
-            `${JSON.stringify(existing, null, 2)}\n`,
-            "utf8",
-          );
-        }
-        return existing;
-      }
-
-      const all = await this.listStreams(storeDir);
-      const nextNum = all.reduce((max, s) => Math.max(max, s.number), 0) + 1;
-      const streamDir = join(storeDir, formatStreamDir(nextNum));
-      const scratchDir = join(streamDir, "scratch");
-      const threadsDir = join(streamDir, "threads");
-      await mkdir(scratchDir, { recursive: true });
-      await mkdir(threadsDir, { recursive: true });
-
-      const staging = this.stagingScratchDir(workspaceId);
-      if (existsSync(staging)) {
-        await moveDirContents(staging, scratchDir);
-        await rm(join(this.rootDir, ".staging", workspaceId), { recursive: true, force: true });
-      }
-      await replaceSymlink(this.activeScratchLink(workspaceId), scratchDir);
-
-      const now = new Date().toISOString();
-      const meta: StreamMeta = {
-        number: nextNum,
-        workspaceId,
-        title: title || `Stream ${nextNum}`,
-        status: "active",
-        originHost: getHostLabel(),
-        createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-      };
-      await writeFile(join(streamDir, "stream.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
-      const briefPath = join(streamDir, "brief.md");
-      if (!existsSync(briefPath)) {
-        await writeFile(briefPath, `# ${meta.title}\n`, "utf8");
-      }
-      return meta;
-    });
+    const storeDir = this.projectStoreDir(params.identity.storeSlug);
+    return this.withProjectLock(storeDir, () =>
+      this.materializeStreamUnlocked({ ...params, storeDir }),
+    );
   }
 
   async promoteIfStagingNonEmpty(params: {
@@ -340,15 +363,17 @@ export class StreamsStore {
 
   async syncStreamTitle(storeDir: string, workspaceId: string, title: string): Promise<void> {
     if (!title) return;
-    const existing = await this.findStreamByWorkspace(storeDir, workspaceId);
-    if (!existing || existing.title === title) return;
-    existing.title = title;
-    existing.updatedAt = new Date().toISOString();
-    await writeFile(
-      join(storeDir, formatStreamDir(existing.number), "stream.json"),
-      `${JSON.stringify(existing, null, 2)}\n`,
-      "utf8",
-    );
+    await this.withProjectLock(storeDir, async () => {
+      const existing = await this.findStreamByWorkspace(storeDir, workspaceId);
+      if (!existing || existing.title === title) return;
+      existing.title = title;
+      existing.updatedAt = new Date().toISOString();
+      await writeFile(
+        join(storeDir, formatStreamDir(existing.number), "stream.json"),
+        `${JSON.stringify(existing, null, 2)}\n`,
+        "utf8",
+      );
+    });
   }
 
   async archiveWorkspace(params: {
@@ -356,32 +381,34 @@ export class StreamsStore {
     workspaceId: string;
   }): Promise<StreamMeta | null> {
     const storeDir = this.projectStoreDir(params.identity.storeSlug);
-    const existing = await this.findStreamByWorkspace(storeDir, params.workspaceId);
+    return this.withProjectLock(storeDir, async () => {
+      const existing = await this.findStreamByWorkspace(storeDir, params.workspaceId);
 
-    const linkPath = this.activeScratchLink(params.workspaceId);
-    try {
-      await lstat(linkPath);
-      await unlink(linkPath);
-      await rm(join(this.rootDir, "active", params.workspaceId), { recursive: true, force: true });
-    } catch {
-      // Ignore if absent.
-    }
+      const linkPath = this.activeScratchLink(params.workspaceId);
+      try {
+        await lstat(linkPath);
+        await unlink(linkPath);
+        await rm(join(this.rootDir, "active", params.workspaceId), { recursive: true, force: true });
+      } catch {
+        // Ignore if absent.
+      }
 
-    if (!existing) {
-      await rm(join(this.rootDir, ".staging", params.workspaceId), { recursive: true, force: true });
-      return null;
-    }
+      if (!existing) {
+        await rm(join(this.rootDir, ".staging", params.workspaceId), { recursive: true, force: true });
+        return null;
+      }
 
-    const now = new Date().toISOString();
-    existing.status = "archived";
-    existing.archivedAt = now;
-    existing.updatedAt = now;
-    await writeFile(
-      join(storeDir, formatStreamDir(existing.number), "stream.json"),
-      `${JSON.stringify(existing, null, 2)}\n`,
-      "utf8",
-    );
-    return existing;
+      const now = new Date().toISOString();
+      existing.status = "archived";
+      existing.archivedAt = now;
+      existing.updatedAt = now;
+      await writeFile(
+        join(storeDir, formatStreamDir(existing.number), "stream.json"),
+        `${JSON.stringify(existing, null, 2)}\n`,
+        "utf8",
+      );
+      return existing;
+    });
   }
 
   async readBrief(storeDir: string, streamNumber: number): Promise<{ content: string; path: string }> {
@@ -397,26 +424,29 @@ export class StreamsStore {
     workspaceTitle: string;
     content: string;
   }): Promise<{ stream: StreamMeta; path: string; lineCount: number }> {
-    const stream = await this.materializeStream({
-      identity: params.identity,
-      branchName: params.branchName,
-      workspaceId: params.workspaceId,
-      title: params.workspaceTitle,
-    });
     const storeDir = this.projectStoreDir(params.identity.storeSlug);
-    const path = join(storeDir, formatStreamDir(stream.number), "brief.md");
-    const normalized = `${params.content.trim()}\n`;
-    await writeFile(path, normalized, "utf8");
+    return this.withProjectLock(storeDir, async () => {
+      const stream = await this.materializeStreamUnlocked({
+        storeDir,
+        identity: params.identity,
+        branchName: params.branchName,
+        workspaceId: params.workspaceId,
+        title: params.workspaceTitle,
+      });
+      const path = join(storeDir, formatStreamDir(stream.number), "brief.md");
+      const normalized = `${params.content.trim()}\n`;
+      await writeFile(path, normalized, "utf8");
 
-    stream.updatedAt = new Date().toISOString();
-    await writeFile(
-      join(storeDir, formatStreamDir(stream.number), "stream.json"),
-      `${JSON.stringify(stream, null, 2)}\n`,
-      "utf8",
-    );
+      stream.updatedAt = new Date().toISOString();
+      await writeFile(
+        join(storeDir, formatStreamDir(stream.number), "stream.json"),
+        `${JSON.stringify(stream, null, 2)}\n`,
+        "utf8",
+      );
 
-    const lineCount = normalized.trim().split(/\r?\n/).length;
-    return { stream, path, lineCount };
+      const lineCount = normalized.trim().split(/\r?\n/).length;
+      return { stream, path, lineCount };
+    });
   }
 
   async listThreads(
@@ -478,80 +508,85 @@ export class StreamsStore {
     notes: string;
     status?: "active" | "archived";
   }): Promise<{ stream: StreamMeta; threadNumber: number; filePath: string }> {
-    const stream = await this.materializeStream({
-      identity: params.identity,
-      branchName: params.branchName,
-      workspaceId: params.workspaceId,
-      title: params.workspaceTitle,
-    });
     const storeDir = this.projectStoreDir(params.identity.storeSlug);
-    const threadsDir = join(storeDir, formatStreamDir(stream.number), "threads");
-    await mkdir(threadsDir, { recursive: true });
+    return this.withProjectLock(storeDir, async () => {
+      const stream = await this.materializeStreamUnlocked({
+        storeDir,
+        identity: params.identity,
+        branchName: params.branchName,
+        workspaceId: params.workspaceId,
+        title: params.workspaceTitle,
+      });
+      const threadsDir = join(storeDir, formatStreamDir(stream.number), "threads");
+      await mkdir(threadsDir, { recursive: true });
 
-    const existingFiles = await readdir(threadsDir, { withFileTypes: true });
-    let matched: { num: number; filePath: string; parsed: ParsedThreadFile } | null = null;
-    let maxNum = 0;
+      const existingFiles = await readdir(threadsDir, { withFileTypes: true });
+      let matched: { num: number; filePath: string; parsed: ParsedThreadFile } | null = null;
+      let maxNum = 0;
 
-    for (const entry of existingFiles) {
-      if (!entry.isFile()) continue;
-      const num = parseThreadNumber(entry.name);
-      if (num === null) continue;
-      if (num > maxNum) maxNum = num;
-      const filePath = join(threadsDir, entry.name);
-      const parsed = parseThreadMarkdown(await readFile(filePath, "utf8"), num);
-      if (parsed.agentId === params.agentId) {
-        matched = { num, filePath, parsed };
+      for (const entry of existingFiles) {
+        if (!entry.isFile()) continue;
+        const num = parseThreadNumber(entry.name);
+        if (num === null) continue;
+        if (num > maxNum) maxNum = num;
+        const filePath = join(threadsDir, entry.name);
+        const parsed = parseThreadMarkdown(await readFile(filePath, "utf8"), num);
+        if (parsed.agentId === params.agentId) {
+          matched = { num, filePath, parsed };
+        }
       }
-    }
 
-    const now = new Date().toISOString();
-    const threadNumber = matched ? matched.num : maxNum + 1;
-    const filePath = matched ? matched.filePath : join(threadsDir, formatThreadFile(threadNumber));
-    const doc: ParsedThreadFile = {
-      number: threadNumber,
-      agentId: params.agentId,
-      title: params.title.trim() || matched?.parsed.title || `Thread ${threadNumber}`,
-      summary: params.summary.trim() || matched?.parsed.summary || "",
-      originHost: matched?.parsed.originHost || getHostLabel(),
-      status: params.status ?? matched?.parsed.status ?? "active",
-      createdAt: matched?.parsed.createdAt || now,
-      updatedAt: now,
-      body: params.notes,
-    };
+      const now = new Date().toISOString();
+      const threadNumber = matched ? matched.num : maxNum + 1;
+      const filePath = matched ? matched.filePath : join(threadsDir, formatThreadFile(threadNumber));
+      const doc: ParsedThreadFile = {
+        number: threadNumber,
+        agentId: params.agentId,
+        title: params.title.trim() || matched?.parsed.title || `Thread ${threadNumber}`,
+        summary: params.summary.trim() || matched?.parsed.summary || "",
+        originHost: matched?.parsed.originHost || getHostLabel(),
+        status: params.status ?? matched?.parsed.status ?? "active",
+        createdAt: matched?.parsed.createdAt || now,
+        updatedAt: now,
+        body: params.notes,
+      };
 
-    await writeFile(filePath, serializeThreadFile(doc), "utf8");
+      await writeFile(filePath, serializeThreadFile(doc), "utf8");
 
-    stream.updatedAt = now;
-    await writeFile(
-      join(storeDir, formatStreamDir(stream.number), "stream.json"),
-      `${JSON.stringify(stream, null, 2)}\n`,
-      "utf8",
-    );
+      stream.updatedAt = now;
+      await writeFile(
+        join(storeDir, formatStreamDir(stream.number), "stream.json"),
+        `${JSON.stringify(stream, null, 2)}\n`,
+        "utf8",
+      );
 
-    return { stream, threadNumber, filePath };
+      return { stream, threadNumber, filePath };
+    });
   }
 
   async markThreadArchived(storeDir: string, workspaceId: string, agentId: string): Promise<boolean> {
-    const stream = await this.findStreamByWorkspace(storeDir, workspaceId);
-    if (!stream) return false;
-    const threadsDir = join(storeDir, formatStreamDir(stream.number), "threads");
-    if (!existsSync(threadsDir)) return false;
+    return this.withProjectLock(storeDir, async () => {
+      const stream = await this.findStreamByWorkspace(storeDir, workspaceId);
+      if (!stream) return false;
+      const threadsDir = join(storeDir, formatStreamDir(stream.number), "threads");
+      if (!existsSync(threadsDir)) return false;
 
-    const entries = await readdir(threadsDir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-      const num = parseThreadNumber(entry.name);
-      if (num === null) continue;
-      const filePath = join(threadsDir, entry.name);
-      const parsed = parseThreadMarkdown(await readFile(filePath, "utf8"), num);
-      if (parsed.agentId === agentId && parsed.status !== "archived") {
-        parsed.status = "archived";
-        parsed.updatedAt = new Date().toISOString();
-        await writeFile(filePath, serializeThreadFile(parsed), "utf8");
-        return true;
+      const entries = await readdir(threadsDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const num = parseThreadNumber(entry.name);
+        if (num === null) continue;
+        const filePath = join(threadsDir, entry.name);
+        const parsed = parseThreadMarkdown(await readFile(filePath, "utf8"), num);
+        if (parsed.agentId === agentId && parsed.status !== "archived") {
+          parsed.status = "archived";
+          parsed.updatedAt = new Date().toISOString();
+          await writeFile(filePath, serializeThreadFile(parsed), "utf8");
+          return true;
+        }
       }
-    }
-    return false;
+      return false;
+    });
   }
 
   async readThreadContent(
@@ -559,12 +594,15 @@ export class StreamsStore {
     streamNumber: number,
     threadSelector: string | number,
   ): Promise<{ entry: ParsedThreadFile; filePath: string; raw: string } | null> {
+    const rawSelector = String(threadSelector).trim().toLowerCase();
+    if (!rawSelector) return null;
+
     const threadsDir = join(storeDir, formatStreamDir(streamNumber), "threads");
     if (!existsSync(threadsDir)) return null;
     const entries = await readdir(threadsDir, { withFileTypes: true });
 
-    const selectorStr = String(threadSelector).trim().toLowerCase().replace(/^t/, "");
-    const selectorNum = /^\d+$/.test(selectorStr) ? Number.parseInt(selectorStr, 10) : null;
+    const numMatch = /^t?(\d+)$/i.exec(rawSelector);
+    const selectorNum = numMatch ? Number.parseInt(numMatch[1], 10) : null;
 
     for (const entry of entries) {
       if (!entry.isFile()) continue;
@@ -575,8 +613,8 @@ export class StreamsStore {
       const parsed = parseThreadMarkdown(raw, num);
       if (
         (selectorNum !== null && parsed.number === selectorNum) ||
-        parsed.agentId.toLowerCase() === selectorStr ||
-        parsed.title.toLowerCase().includes(selectorStr)
+        parsed.agentId.toLowerCase() === rawSelector ||
+        parsed.title.toLowerCase().includes(rawSelector)
       ) {
         return { entry: parsed, filePath, raw };
       }
@@ -627,23 +665,26 @@ export class StreamsStore {
     initialContent?: string;
   }): Promise<{ absPath: string; stream: StreamMeta }> {
     const cleanRel = sanitizeFilename(params.filename);
-    const stream = await this.materializeStream({
-      identity: params.identity,
-      branchName: params.branchName,
-      workspaceId: params.workspaceId,
-      title: params.workspaceTitle,
-    });
     const storeDir = this.projectStoreDir(params.identity.storeSlug);
-    const scratchDir = join(storeDir, formatStreamDir(stream.number), "scratch");
-    const absPath = join(scratchDir, cleanRel);
-    await mkdir(resolve(absPath, ".."), { recursive: true });
-    if (!existsSync(absPath)) {
-      const content =
-        params.initialContent ??
-        (cleanRel.endsWith(".md") ? `# ${basename(cleanRel, ".md")}\n\n` : "");
-      await writeFile(absPath, content, "utf8");
-    }
-    return { absPath, stream };
+    return this.withProjectLock(storeDir, async () => {
+      const stream = await this.materializeStreamUnlocked({
+        storeDir,
+        identity: params.identity,
+        branchName: params.branchName,
+        workspaceId: params.workspaceId,
+        title: params.workspaceTitle,
+      });
+      const scratchDir = join(storeDir, formatStreamDir(stream.number), "scratch");
+      const absPath = join(scratchDir, cleanRel);
+      await mkdir(resolve(absPath, ".."), { recursive: true });
+      if (!existsSync(absPath)) {
+        const content =
+          params.initialContent ??
+          (cleanRel.endsWith(".md") ? `# ${basename(cleanRel, ".md")}\n\n` : "");
+        await writeFile(absPath, content, "utf8");
+      }
+      return { absPath, stream };
+    });
   }
 
   async listStreamSummaries(storeDir: string): Promise<StreamSummary[]> {
@@ -806,7 +847,7 @@ export class StreamsStore {
     push?: boolean;
   }): Promise<SyncResult> {
     const storeDir = this.projectStoreDir(params.identity.storeSlug);
-    return this.withProjectLock(params.identity.projectKey, async () => {
+    return this.withProjectLock(storeDir, async () => {
       await ensureOrphanStore({ storeDir, identity: params.identity, branchName: params.branchName });
       const res = await syncOrphanStore({
         storeDir,

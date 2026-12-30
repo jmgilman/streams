@@ -394,4 +394,87 @@ describe("Orphan branch git sync, guards, and offline collision resolution", () 
     assert.ok(originTree.stdout.split("\n").includes("001"));
     assert.ok(originTree.stdout.split("\n").includes("002"));
   });
+
+  test("serializes concurrent checkpoints, isolates local excludes per host, and matches thread selectors accurately", async () => {
+    const { bareDir, identity } = await createBareOriginWithMain();
+    const storeRootA = await makeTempDir("streams-lock-a-");
+    const storeRootB = await makeTempDir("streams-lock-b-");
+    const branchName = "streams/tester";
+    const storeA = new StreamsStore(storeRootA, 256);
+    const storeB = new StreamsStore(storeRootB, 256);
+
+    // Concurrent checkpoints in the same stream must get distinct thread numbers (1 and 2).
+    const [r1, r2] = await Promise.all([
+      storeA.upsertThreadCheckpoint({
+        identity,
+        branchName,
+        workspaceId: "ws-conc",
+        workspaceTitle: "Concurrency Test",
+        agentId: "t-agent-1",
+        title: "Alpha Work",
+        summary: "Added unit checks",
+        notes: "Alpha notes.",
+      }),
+      storeA.upsertThreadCheckpoint({
+        identity,
+        branchName,
+        workspaceId: "ws-conc",
+        workspaceTitle: "Concurrency Test",
+        agentId: "ag-2",
+        title: "Bravo Work",
+        summary: "Bravo summary",
+        notes: "Bravo notes.",
+      }),
+    ]);
+    assert.deepEqual([r1.threadNumber, r2.threadNumber].sort(), [1, 2]);
+
+    const storeADir = storeA.projectStoreDir(identity.storeSlug);
+    // Selector must not strip leading "t" from agent IDs or turn "t" into a wildcard "".
+    const byAgent = await storeA.readThreadContent(storeADir, 1, "t-agent-1");
+    assert.equal(byAgent?.entry.title, "Alpha Work");
+    assert.equal(await storeA.readThreadContent(storeADir, 1, "t"), null);
+    assert.equal(await storeA.readThreadContent(storeADir, 1, ""), null);
+
+    // Host A creates an oversized local-only scratch file and syncs; .gitignore must stay static.
+    await storeA.createScratchFile({
+      identity,
+      branchName,
+      workspaceId: "ws-conc",
+      workspaceTitle: "Concurrency Test",
+      filename: "host-a-big.bin",
+      initialContent: "A".repeat(400),
+    });
+    const syncA = await storeA.syncProject({ identity, branchName, commitMessage: "host A sync" });
+    assert.equal(syncA.status, "synced");
+    const gitignoreA = await readFile(join(storeADir, ".gitignore"), "utf8");
+    assert.doesNotMatch(gitignoreA, /host-a-big\.bin/);
+    const excludeA = await readFile(join(storeADir, ".git", "info", "exclude"), "utf8");
+    assert.match(excludeA, /host-a-big\.bin/);
+
+    // Host B clones, adds its OWN different oversized scratch file + a normal file, and syncs cleanly without .gitignore conflict.
+    await storeB.ensureProject(identity, branchName);
+    await storeB.createScratchFile({
+      identity,
+      branchName,
+      workspaceId: "ws-conc",
+      workspaceTitle: "Concurrency Test",
+      filename: "host-b-big.bin",
+      initialContent: "B".repeat(400),
+    });
+    await storeB.createScratchFile({
+      identity,
+      branchName,
+      workspaceId: "ws-conc",
+      workspaceTitle: "Concurrency Test",
+      filename: "notes.md",
+      initialContent: "# Shared\n",
+    });
+    const syncB = await storeB.syncProject({ identity, branchName, commitMessage: "host B sync" });
+    assert.equal(syncB.status, "synced");
+
+    const originTree = await runGit(bareDir, ["ls-tree", "-r", "--name-only", branchName]);
+    assert.match(originTree.stdout, /001\/scratch\/notes\.md/);
+    assert.doesNotMatch(originTree.stdout, /host-a-big\.bin/);
+    assert.doesNotMatch(originTree.stdout, /host-b-big\.bin/);
+  });
 });

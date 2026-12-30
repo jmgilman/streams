@@ -8,7 +8,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, Loading, Markdown, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   type ScratchFile,
@@ -205,16 +205,28 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
   const [briefExpanded, setBriefExpanded] = useState(false);
   const [briefNaturalHeight, setBriefNaturalHeight] = useState(0);
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, true>>({});
-  const [revision, setRevision] = useState(0);
-
-  useSubscription(watchWorkspaceStreamSub, { workspaceId }, (event) => {
-    setRevision(event.revision);
-  });
 
   const query = useQuery({
-    queryKey: ["streams", "workspace", workspaceId, revision],
+    queryKey: ["streams", "workspace", workspaceId],
     queryFn: () => getStream({ workspaceId }),
   });
+
+  useSubscription(watchWorkspaceStreamSub, { workspaceId }, () => {
+    void query.refetch();
+  });
+
+  useEffect(() => {
+    setNewFileOpen(false);
+    setNewFileName("");
+    setBriefExpanded(false);
+    setBriefNaturalHeight(0);
+    setCollapsedDirs({});
+  }, [workspaceId]);
+
+  const currentBriefText = query.data?.brief ?? "";
+  useEffect(() => {
+    setBriefNaturalHeight(0);
+  }, [currentBriefText]);
 
   const createFileMutation = useMutation({
     mutationFn: (filename: string) => createScratch({ workspaceId, filename }),

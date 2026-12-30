@@ -112,22 +112,58 @@ export function isDigestSubstantive(digest: TimelineDigest): boolean {
   return digest.assistantChars >= MIN_SUBSTANTIVE_ASSISTANT_CHARS;
 }
 
+function extractBalancedJsonObjects(text: string): string[] {
+  const results: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "}") {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start !== -1) {
+          results.push(text.slice(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
 export function parseDistillationOutput(raw: string): DistillationOutput | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  const candidates: string[] = [];
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  if (fenced?.[1]) {
-    candidates.push(fenced[1].trim());
+  const candidates: string[] = [trimmed];
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*\r?\n?/i, "")
+    .replace(/\r?\n?```\s*$/, "")
+    .trim();
+  if (unfenced && unfenced !== trimmed) {
+    candidates.push(unfenced);
   }
-  candidates.push(trimmed);
-
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
-  }
+  candidates.push(...extractBalancedJsonObjects(trimmed));
 
   for (const candidate of candidates) {
     try {
@@ -192,7 +228,8 @@ Rules:
 - NEVER call any tools. Do NOT read or modify files.
 - Output ONLY a single valid JSON object matching the schema below — no surrounding prose.
 - Be concrete and terse: exact file paths, symbols, findings, decisions, bugs, PRs/commits, and next steps. No filler or narration.
-- If existing thread notes are provided, MERGE and REFINE them into a clean current snapshot (do not append stale history).
+- "thread.title" MUST name THIS thread's specific task/topic (e.g. "Streams MVP code review", "Auth token refresh fix"). NEVER copy the parent Stream/Workspace title.
+- If existing thread notes are provided, MERGE and REFINE them into a clean cumulative snapshot: preserve concise summaries of prior completed milestones/decisions from earlier in this thread while integrating the new turn's progress (only drop items that were superseded or invalidated).
 - Set "skip": true ONLY if the turn was trivial chatter with no durable technical information.
 - Set "brief" to an updated stream brief (<= 35 lines markdown: Goal, Status, Decisions, Blockers) ONLY if the stream-level status or decisions materially changed; otherwise set "brief": null.
 
@@ -200,7 +237,7 @@ Output JSON schema:
 {
   "skip": false,
   "thread": {
-    "title": "Short 3-7 word descriptive title",
+    "title": "Short 3-7 word title for THIS thread's specific task",
     "summary": "Single crisp line (<= 160 chars) summarizing outcome/status",
     "notes": "## Summary\\n...\\n\\n## Key Findings / Changes\\n- ...\\n\\n## Next Steps\\n- ..."
   },

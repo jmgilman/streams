@@ -1,4 +1,4 @@
-import { existsSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, realpathSync, watch, type FSWatcher } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -28,6 +28,7 @@ import { createStreamTools } from "./server/tools";
 const DEFAULT_SETTINGS: StreamsSettingsValues = streamsSettings.schema.parse({});
 const SYNC_DEBOUNCE_MS = 15_000;
 const DISTILL_DEBOUNCE_MS = 6_000;
+const WATCHER_DEBOUNCE_MS = 350;
 
 interface WorkspaceInfo {
   workspaceId: string;
@@ -39,48 +40,62 @@ interface WorkspaceInfo {
 }
 
 function normalizePath(p: string): string {
-  return resolve(p).replace(/\/+$/, "");
+  const resolved = resolve(p);
+  try {
+    return realpathSync(resolved).replace(/\/+$/, "");
+  } catch {
+    return resolved.replace(/\/+$/, "");
+  }
 }
 
 export default function contribute(server: PluginServerContext) {
   const settingsHandle = server.registerSettings(streamsSettings);
   let currentSettings: StreamsSettingsValues = DEFAULT_SETTINGS;
-  let store = new StreamsStore(currentSettings.storeRoot, currentSettings.maxSyncFileBytes);
+  const store = new StreamsStore(currentSettings.storeRoot, currentSettings.maxSyncFileBytes);
 
   const revisionByWorkspace = new Map<string, number>();
   const subscribersByWorkspace = new Map<string, Set<(rev: number) => void>>();
   const watchersByWorkspace = new Map<string, FSWatcher[]>();
+  const watcherKeyByWorkspace = new Map<string, string>();
+  const watcherDebounceByWorkspace = new Map<string, NodeJS.Timeout>();
   const syncTimersByProject = new Map<string, NodeJS.Timeout>();
   const lastSyncWarningByProject = new Map<string, string | null>();
   const identityCache = new Map<string, ProjectIdentity>();
   const distillTimersByAgent = new Map<string, NodeJS.Timeout>();
-  const distillInFlightByAgent = new Set<string>();
-  const distillRerunByAgent = new Set<string>();
+  const distillPromiseByAgent = new Map<string, Promise<void>>();
+  const distillRerunArchivedByAgent = new Map<string, boolean>();
   const lastDistilledSeqByAgent = new Map<string, number>();
   const manualCheckpointThisTurn = new Set<string>();
 
   const applySettings = (values: StreamsSettingsValues) => {
     currentSettings = values;
-    store = new StreamsStore(values.storeRoot, values.maxSyncFileBytes);
+    store.updateConfig(values.storeRoot, values.maxSyncFileBytes);
     identityCache.clear();
     for (const workspaceId of subscribersByWorkspace.keys()) {
       notifyWorkspace(workspaceId);
     }
   };
 
-  void settingsHandle.read().then((state) => {
-    if (state.status === "ready") applySettings(state.values);
-  });
+  const settingsReady = settingsHandle
+    .read()
+    .then((state) => {
+      if (state.status === "ready") applySettings(state.values);
+    })
+    .catch((error) => {
+      console.error("[streams] initial settings load failed:", error);
+    });
 
   const unsubSettings = settingsHandle.subscribe((state) => {
     if (state.status === "ready") applySettings(state.values);
   });
 
-  function isProjectEnabled(projectRoot: string | null): boolean {
-    if (!projectRoot) return false;
+  function isProjectEnabled(projectRoot: string | null, extraRoot?: string | null): boolean {
+    if (!projectRoot && !extraRoot) return false;
     if (currentSettings.scopeMode === "all") return true;
-    const target = normalizePath(projectRoot);
-    return currentSettings.allowedProjects.some((p) => normalizePath(p) === target);
+    const targets = new Set<string>();
+    if (projectRoot) targets.add(normalizePath(projectRoot));
+    if (extraRoot) targets.add(normalizePath(extraRoot));
+    return currentSettings.allowedProjects.some((p) => targets.has(normalizePath(p)));
   }
 
   async function getBranchName(): Promise<string> {
@@ -101,8 +116,22 @@ export default function contribute(server: PluginServerContext) {
   }
 
   async function resolveWorkspaceInfo(paseo: PaseoApi, workspaceId: string): Promise<WorkspaceInfo | null> {
-    const wsList = await paseo.workspaces.list({ page: { limit: 200 } });
-    const ws = wsList.entries.find((e) => e.id === workspaceId);
+    let ws = await paseo.workspaces
+      .ref(workspaceId)
+      .refresh()
+      .catch(() => null);
+
+    if (!ws) {
+      let cursor: string | undefined;
+      for (let i = 0; i < 10; i += 1) {
+        const wsList = await paseo.workspaces.list({
+          page: { limit: 200, ...(cursor ? { cursor } : {}) },
+        });
+        ws = wsList.entries.find((e) => e.id === workspaceId) ?? null;
+        if (ws || !wsList.pageInfo.hasMore || !wsList.pageInfo.nextCursor) break;
+        cursor = wsList.pageInfo.nextCursor;
+      }
+    }
     if (!ws) return null;
 
     const projectRoot = ws.projectRootPath || ws.workspaceDirectory || null;
@@ -121,16 +150,21 @@ export default function contribute(server: PluginServerContext) {
   async function getLiveAgentsIndex(paseo: PaseoApi, workspaceId?: string): Promise<LiveAgentIndex> {
     const byId = new Map<string, { id: string; archivedAt: string | null; title: string | null }>();
     try {
-      const page = await paseo.agents.list({
-        filter: workspaceId ? { workspaceId, includeArchived: true } : { includeArchived: true },
-        page: { limit: 200 },
-      });
-      for (const entry of page.entries) {
-        byId.set(entry.agent.id, {
-          id: entry.agent.id,
-          archivedAt: entry.agent.archivedAt ?? null,
-          title: entry.agent.title ?? null,
+      let cursor: string | undefined;
+      for (let i = 0; i < 5; i += 1) {
+        const page = await paseo.agents.list({
+          filter: workspaceId ? { workspaceId, includeArchived: true } : { includeArchived: false },
+          page: { limit: 200, ...(cursor ? { cursor } : {}) },
         });
+        for (const entry of page.entries) {
+          byId.set(entry.agent.id, {
+            id: entry.agent.id,
+            archivedAt: entry.agent.archivedAt ?? null,
+            title: entry.agent.title ?? null,
+          });
+        }
+        if (!page.pageInfo.hasMore || !page.pageInfo.nextCursor) break;
+        cursor = page.pageInfo.nextCursor;
       }
     } catch (error) {
       console.error("[streams] failed listing agents:", error);
@@ -184,6 +218,9 @@ export default function contribute(server: PluginServerContext) {
   }
 
   function closeWatchers(workspaceId: string): void {
+    clearTimeout(watcherDebounceByWorkspace.get(workspaceId));
+    watcherDebounceByWorkspace.delete(workspaceId);
+    watcherKeyByWorkspace.delete(workspaceId);
     const watchers = watchersByWorkspace.get(workspaceId);
     if (!watchers) return;
     for (const w of watchers) {
@@ -203,35 +240,51 @@ export default function contribute(server: PluginServerContext) {
     physicalScratchDir: string;
     streamDir: string | null;
   }): void {
+    const watchKey = `${params.streamDir ?? ""}|${params.physicalScratchDir}`;
+    if (watcherKeyByWorkspace.get(params.workspaceId) === watchKey) {
+      return;
+    }
+
     closeWatchers(params.workspaceId);
     const watchers: FSWatcher[] = [];
 
-    const onDiskChange = () => {
-      void (async () => {
-        try {
-          const branchName = await getBranchName();
-          const promoted = await store.promoteIfStagingNonEmpty({
-            identity: params.identity,
-            branchName,
-            workspaceId: params.workspaceId,
-            title: params.workspaceTitle,
-          });
-          if (promoted && !params.streamDir) {
-            const storeDir = store.projectStoreDir(params.identity.storeSlug);
-            const nextStreamDir = join(storeDir, formatStreamDir(promoted.number));
-            ensureWorkspaceWatchers({
-              ...params,
-              physicalScratchDir: join(nextStreamDir, "scratch"),
-              streamDir: nextStreamDir,
+    const triggerDebouncedChange = (shouldSync: boolean) => {
+      clearTimeout(watcherDebounceByWorkspace.get(params.workspaceId));
+      const timer = setTimeout(() => {
+        watcherDebounceByWorkspace.delete(params.workspaceId);
+        void (async () => {
+          try {
+            const branchName = await getBranchName();
+            const promoted = await store.promoteIfStagingNonEmpty({
+              identity: params.identity,
+              branchName,
+              workspaceId: params.workspaceId,
+              title: params.workspaceTitle,
             });
+            if (promoted && !params.streamDir) {
+              const storeDir = store.projectStoreDir(params.identity.storeSlug);
+              const nextStreamDir = join(storeDir, formatStreamDir(promoted.number));
+              ensureWorkspaceWatchers({
+                ...params,
+                physicalScratchDir: join(nextStreamDir, "scratch"),
+                streamDir: nextStreamDir,
+              });
+            }
+            if (shouldSync) {
+              scheduleProjectSync(
+                params.identity,
+                params.workspaceId,
+                `update scratch (${params.workspaceTitle})`,
+              );
+            }
+          } catch (error) {
+            console.error("[streams] watcher promotion failed:", error);
+          } finally {
+            notifyWorkspace(params.workspaceId);
           }
-          scheduleProjectSync(params.identity, params.workspaceId, `update scratch (${params.workspaceTitle})`);
-        } catch (error) {
-          console.error("[streams] watcher promotion failed:", error);
-        } finally {
-          notifyWorkspace(params.workspaceId);
-        }
-      })();
+        })();
+      }, WATCHER_DEBOUNCE_MS);
+      watcherDebounceByWorkspace.set(params.workspaceId, timer);
     };
 
     const dirs = params.streamDir
@@ -242,7 +295,14 @@ export default function contribute(server: PluginServerContext) {
       if (!existsSync(dir)) continue;
       try {
         const isScratch = dir === params.physicalScratchDir;
-        watchers.push(watch(dir, { persistent: false, recursive: isScratch }, onDiskChange));
+        const isStreamRoot = dir === params.streamDir;
+        watchers.push(
+          watch(dir, { persistent: false, recursive: isScratch }, (_eventType, filename) => {
+            // Only sync on direct user/agent edits to scratch or brief.md (avoid feedback loops from stream.json/threads).
+            const isBrief = isStreamRoot && String(filename ?? "") === "brief.md";
+            triggerDebouncedChange(isScratch || isBrief);
+          }),
+        );
       } catch {
         // Directory may not be watchable yet.
       }
@@ -250,6 +310,7 @@ export default function contribute(server: PluginServerContext) {
 
     if (watchers.length > 0) {
       watchersByWorkspace.set(params.workspaceId, watchers);
+      watcherKeyByWorkspace.set(params.workspaceId, watchKey);
     }
   }
 
@@ -257,6 +318,7 @@ export default function contribute(server: PluginServerContext) {
     paseo: PaseoApi,
     workspaceId: string,
   ): Promise<WorkspaceStreamSnapshot> {
+    await settingsReady;
     const info = await resolveWorkspaceInfo(paseo, workspaceId);
     if (!info || !info.projectRoot) {
       return {
@@ -280,13 +342,13 @@ export default function contribute(server: PluginServerContext) {
     }
 
     const identity = await getIdentity(info.projectRoot, info.projectName);
-    const enabled = isProjectEnabled(info.projectRoot);
+    const enabled = isProjectEnabled(info.projectRoot, identity.repoRoot);
     const branchName = await getBranchName();
 
     if (!enabled) {
       return {
         enabled: false,
-        projectRoot: identity.repoRoot,
+        projectRoot: info.projectRoot,
         projectKey: identity.projectKey,
         projectName: identity.displayName,
         storeDir: null,
@@ -370,13 +432,18 @@ export default function contribute(server: PluginServerContext) {
     if (request.background || request.purpose !== "interactive" || !request.workspaceId) {
       return;
     }
+    await settingsReady;
 
     const info = await resolveWorkspaceInfo(paseo, request.workspaceId);
-    if (!info || !info.projectRoot || !isProjectEnabled(info.projectRoot)) {
+    if (!info || !info.projectRoot) {
       return;
     }
 
     const identity = await getIdentity(info.projectRoot, info.projectName);
+    if (!isProjectEnabled(info.projectRoot, identity.repoRoot)) {
+      return;
+    }
+
     const branchName = await getBranchName();
     const { storeDir } = await store.ensureProject(identity, branchName);
 
@@ -413,10 +480,11 @@ export default function contribute(server: PluginServerContext) {
     const tools = createStreamTools({
       store,
       identity,
-      branchName,
+      getBranchName,
       workspaceId: request.workspaceId,
       getWorkspaceTitle: async () => (await resolveWorkspaceInfo(paseo, request.workspaceId!))?.title ?? info.title,
-      getLiveAgents: () => getLiveAgentsIndex(paseo, request.workspaceId!),
+      getLiveAgents: (targetWorkspaceId) =>
+        getLiveAgentsIndex(paseo, targetWorkspaceId ?? request.workspaceId!),
       onManualCheckpoint: (agentId) => {
         manualCheckpointThisTurn.add(agentId);
       },
@@ -454,58 +522,70 @@ export default function contribute(server: PluginServerContext) {
     markArchived?: boolean;
   }): Promise<void> {
     const { paseo, agent, info, identity, markArchived = false } = params;
-    if (distillInFlightByAgent.has(agent.id)) {
-      distillRerunByAgent.add(agent.id);
+    const inFlight = distillPromiseByAgent.get(agent.id);
+    if (inFlight) {
+      const prevArchived = distillRerunArchivedByAgent.get(agent.id) ?? false;
+      distillRerunArchivedByAgent.set(agent.id, prevArchived || markArchived);
+      await inFlight;
       return;
     }
 
-    distillInFlightByAgent.add(agent.id);
-    try {
-      const branchName = await getBranchName();
-      const afterSeq = lastDistilledSeqByAgent.get(agent.id) ?? 0;
-      const result = await distillAgentThread({
-        paseo,
-        store,
-        identity,
-        branchName,
-        workspaceId: agent.workspaceId,
-        workspaceTitle: info.title,
-        agentId: agent.id,
-        agentProvider: agent.provider,
-        agentCwd: agent.cwd || info.cwd,
-        agentTitle: agent.title,
-        configuredProvider: currentSettings.distillProvider,
-        afterSeq,
-        markArchived,
-      });
-
-      if (result.maxSeq > afterSeq) {
-        lastDistilledSeqByAgent.set(agent.id, result.maxSeq);
-      }
-
-      if (result.status === "distilled") {
-        console.log(
-          `[streams] distilled s${result.streamNumber}.t${result.threadNumber} (${agent.id.slice(0, 8)})${result.updatedBrief ? " + brief" : ""}`,
-        );
-        notifyWorkspace(agent.workspaceId);
-        scheduleProjectSync(
+    const runPromise = (async () => {
+      try {
+        const branchName = await getBranchName();
+        const afterSeq = lastDistilledSeqByAgent.get(agent.id) ?? 0;
+        const result = await distillAgentThread({
+          paseo,
+          store,
           identity,
-          agent.workspaceId,
-          `distill s${result.streamNumber}.t${result.threadNumber}`,
-        );
-      } else if (result.status === "error") {
-        console.error(
-          `[streams] distillation failed for ${agent.id.slice(0, 8)}: ${result.reason ?? "unknown"}`,
-        );
+          branchName,
+          workspaceId: agent.workspaceId,
+          workspaceTitle: info.title,
+          agentId: agent.id,
+          agentProvider: agent.provider,
+          agentCwd: agent.cwd || info.cwd,
+          agentTitle: agent.title,
+          configuredProvider: currentSettings.distillProvider,
+          afterSeq,
+          markArchived,
+        });
+
+        if (result.maxSeq > afterSeq) {
+          lastDistilledSeqByAgent.set(agent.id, result.maxSeq);
+        }
+
+        if (result.status === "distilled") {
+          console.log(
+            `[streams] distilled s${result.streamNumber}.t${result.threadNumber} (${agent.id.slice(0, 8)})${result.updatedBrief ? " + brief" : ""}`,
+          );
+          notifyWorkspace(agent.workspaceId);
+          scheduleProjectSync(
+            identity,
+            agent.workspaceId,
+            `distill s${result.streamNumber}.t${result.threadNumber}`,
+          );
+        } else if (result.status === "error") {
+          console.error(
+            `[streams] distillation failed for ${agent.id.slice(0, 8)}: ${result.reason ?? "unknown"}`,
+          );
+        }
+      } catch (error) {
+        console.error(`[streams] distillation error for ${agent.id.slice(0, 8)}:`, error);
+      } finally {
+        distillPromiseByAgent.delete(agent.id);
       }
-    } catch (error) {
-      console.error(`[streams] distillation error for ${agent.id.slice(0, 8)}:`, error);
-    } finally {
-      distillInFlightByAgent.delete(agent.id);
-      if (distillRerunByAgent.delete(agent.id) && currentSettings.autoDistill) {
-        void runDistillation({ paseo, agent, info, identity, markArchived });
+
+      if (distillRerunArchivedByAgent.has(agent.id)) {
+        const rerunArchived = distillRerunArchivedByAgent.get(agent.id) ?? false;
+        distillRerunArchivedByAgent.delete(agent.id);
+        if (currentSettings.autoDistill) {
+          await runDistillation({ paseo, agent, info, identity, markArchived: markArchived || rerunArchived });
+        }
       }
-    }
+    })();
+
+    distillPromiseByAgent.set(agent.id, runPromise);
+    await runPromise;
   }
 
   function scheduleDistillation(params: {
@@ -529,11 +609,15 @@ export default function contribute(server: PluginServerContext) {
   }
 
   const removeTurnAfterHook = server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
+    const hadManualCheckpoint = manualCheckpointThisTurn.delete(agent.id);
     if (agent.background || !agent.workspaceId) return;
+    await settingsReady;
     const info = await resolveWorkspaceInfo(paseo, agent.workspaceId);
-    if (!info || !info.projectRoot || !isProjectEnabled(info.projectRoot)) return;
+    if (!info || !info.projectRoot) return;
 
     const identity = await getIdentity(info.projectRoot, info.projectName);
+    if (!isProjectEnabled(info.projectRoot, identity.repoRoot)) return;
+
     const branchName = await getBranchName();
     const promoted = await store.promoteIfStagingNonEmpty({
       identity,
@@ -548,7 +632,7 @@ export default function contribute(server: PluginServerContext) {
 
     if (outcome.kind !== "completed" || !currentSettings.autoDistill) return;
 
-    if (manualCheckpointThisTurn.delete(agent.id)) {
+    if (hadManualCheckpoint) {
       // Agent already wrote an explicit checkpoint this turn; advance watermark without duplicating work.
       try {
         const tail = await paseo.agents.ref(agent.id).timeline.refetch({ direction: "tail", limit: 1 });
@@ -579,12 +663,16 @@ export default function contribute(server: PluginServerContext) {
   const removeAgentArchiveHook = server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
     clearTimeout(distillTimersByAgent.get(agent.id));
     distillTimersByAgent.delete(agent.id);
+    const hadManualCheckpoint = manualCheckpointThisTurn.delete(agent.id);
     if (agent.background || !agent.workspaceId) return;
+    await settingsReady;
     const info = await resolveWorkspaceInfo(paseo, agent.workspaceId);
-    if (!info || !info.projectRoot || !isProjectEnabled(info.projectRoot)) return;
+    if (!info || !info.projectRoot) return;
 
     const identity = await getIdentity(info.projectRoot, info.projectName);
-    if (currentSettings.autoDistill && !manualCheckpointThisTurn.delete(agent.id)) {
+    if (!isProjectEnabled(info.projectRoot, identity.repoRoot)) return;
+
+    if (currentSettings.autoDistill && !hadManualCheckpoint) {
       await runDistillation({
         paseo,
         agent: {
@@ -610,12 +698,14 @@ export default function contribute(server: PluginServerContext) {
 
   const removeWorkspaceArchiveHook = server.addHook("workspace.archive.after", async ({ workspace }, { paseo }) => {
     closeWatchers(workspace.id);
+    await settingsReady;
     const projList = await paseo.projects.list();
     const proj = projList.projects.find((p) => p.projectId === workspace.projectId);
     const projectRoot = proj?.projectRootPath ?? workspace.cwd;
-    if (!projectRoot || !isProjectEnabled(projectRoot)) return;
+    if (!projectRoot) return;
 
     const identity = await getIdentity(projectRoot, proj?.projectDisplayName);
+    if (!isProjectEnabled(projectRoot, identity.repoRoot)) return;
     const archived = await store.archiveWorkspace({ identity, workspaceId: workspace.id });
     if (archived) {
       scheduleProjectSync(identity, workspace.id, `archive stream s${archived.number}`);
@@ -629,6 +719,7 @@ export default function contribute(server: PluginServerContext) {
   );
 
   server.handle(getStreamDetailRpc, async ({ projectKey, streamNumber, workspaceId }, { paseo }) => {
+    await settingsReady;
     const projList = await paseo.projects.list();
     for (const proj of projList.projects) {
       const identity = await getIdentity(proj.projectRootPath, proj.projectDisplayName);
@@ -648,14 +739,15 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(listProjectsStreamsRpc, async ({ query, includeArchived = true }, { paseo }) => {
+    await settingsReady;
     const projList = await paseo.projects.list();
     const branchName = await getBranchName();
     const needle = (query ?? "").trim().toLowerCase();
     const projects: ProjectStreamsOverview[] = [];
 
     for (const proj of projList.projects) {
-      const enabled = isProjectEnabled(proj.projectRootPath);
       const identity = await getIdentity(proj.projectRootPath, proj.projectDisplayName);
+      const enabled = isProjectEnabled(proj.projectRootPath, identity.repoRoot);
       const storeDir = store.projectStoreDir(identity.storeSlug);
       let streams = enabled || existsSync(storeDir) ? await store.listStreamSummaries(storeDir) : [];
       if (!includeArchived) {
@@ -689,6 +781,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(createScratchFileRpc, async ({ workspaceId, filename, initialContent }, { paseo }) => {
+    await settingsReady;
     const info = await resolveWorkspaceInfo(paseo, workspaceId);
     if (!info || !info.projectRoot) {
       throw new Error(`Workspace ${workspaceId} has no project directory.`);
@@ -709,6 +802,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(syncWorkspaceStreamRpc, async ({ workspaceId }, { paseo }) => {
+    await settingsReady;
     const info = await resolveWorkspaceInfo(paseo, workspaceId);
     if (!info || !info.projectRoot) {
       return { status: "error" as const, message: "Workspace not found." };

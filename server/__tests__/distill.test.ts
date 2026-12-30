@@ -92,6 +92,26 @@ describe("Background distillation helpers", () => {
     assert.ok(skipped);
     assert.equal(skipped.skip, true);
     assert.equal(parseDistillationOutput("not json at all"), null);
+
+    // Inner code fences inside JSON notes + trailing prose with braces.
+    const nestedFence = [
+      "```json",
+      JSON.stringify({
+        skip: false,
+        thread: {
+          title: "Git sync fix",
+          summary: "Moved local ignores to .git/info/exclude.",
+          notes: "Example:\n```ts\nconst x = { a: 1 };\n```",
+        },
+        brief: null,
+      }),
+      "```",
+      "Done (note: {not json}).",
+    ].join("\n");
+    const parsedNested = parseDistillationOutput(nestedFence);
+    assert.ok(parsedNested);
+    assert.equal(parsedNested.thread?.title, "Git sync fix");
+    assert.match(parsedNested.thread?.notes ?? "", /const x = \{ a: 1 \}/);
   });
 
   test("pickFastDistillModel prefers flash-lite / haiku and light thinking option", () => {
