@@ -11,10 +11,20 @@ export interface StreamToolDeps {
   getWorkspaceTitle: () => Promise<string>;
   getLiveAgents: () => Promise<LiveAgentIndex>;
   onMutated: (workspaceId: string, reason: string) => void;
+  onManualCheckpoint?: (agentId: string) => void;
 }
 
 export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
-  const { store, identity, branchName, workspaceId, getWorkspaceTitle, getLiveAgents, onMutated } = deps;
+  const {
+    store,
+    identity,
+    branchName,
+    workspaceId,
+    getWorkspaceTitle,
+    getLiveAgents,
+    onMutated,
+    onManualCheckpoint,
+  } = deps;
   const storeDir = store.projectStoreDir(identity.storeSlug);
 
   const checkpointTool = defineAgentTool({
@@ -40,6 +50,7 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
         summary: input.summary,
         notes: input.notes,
       });
+      onManualCheckpoint?.(ctx.agent.id);
       onMutated(workspaceId, `checkpoint s${res.stream.number}.t${res.threadNumber}`);
       return {
         text: `Updated Stream #${res.stream.number} thread t${String(res.threadNumber).padStart(2, "0")} (${res.filePath}).`,

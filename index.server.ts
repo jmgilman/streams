@@ -14,6 +14,7 @@ import {
   syncWorkspaceStreamRpc,
   watchWorkspaceStreamSub,
 } from "./shared/contracts";
+import { distillAgentThread } from "./server/distill";
 import {
   type ProjectIdentity,
   detectGitLogin,
@@ -26,6 +27,7 @@ import { createStreamTools } from "./server/tools";
 
 const DEFAULT_SETTINGS: StreamsSettingsValues = streamsSettings.schema.parse({});
 const SYNC_DEBOUNCE_MS = 15_000;
+const DISTILL_DEBOUNCE_MS = 6_000;
 
 interface WorkspaceInfo {
   workspaceId: string;
@@ -51,6 +53,11 @@ export default function contribute(server: PluginServerContext) {
   const syncTimersByProject = new Map<string, NodeJS.Timeout>();
   const lastSyncWarningByProject = new Map<string, string | null>();
   const identityCache = new Map<string, ProjectIdentity>();
+  const distillTimersByAgent = new Map<string, NodeJS.Timeout>();
+  const distillInFlightByAgent = new Set<string>();
+  const distillRerunByAgent = new Set<string>();
+  const lastDistilledSeqByAgent = new Map<string, number>();
+  const manualCheckpointThisTurn = new Set<string>();
 
   const applySettings = (values: StreamsSettingsValues) => {
     currentSettings = values;
@@ -410,6 +417,9 @@ export default function contribute(server: PluginServerContext) {
       workspaceId: request.workspaceId,
       getWorkspaceTitle: async () => (await resolveWorkspaceInfo(paseo, request.workspaceId!))?.title ?? info.title,
       getLiveAgents: () => getLiveAgentsIndex(paseo, request.workspaceId!),
+      onManualCheckpoint: (agentId) => {
+        manualCheckpointThisTurn.add(agentId);
+      },
       onMutated: (wsId, reason) => {
         notifyWorkspace(wsId);
         scheduleProjectSync(identity, wsId, reason);
@@ -430,7 +440,95 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
-  const removeTurnAfterHook = server.addHook("agent.turn.after", async ({ agent }, { paseo }) => {
+  async function runDistillation(params: {
+    paseo: PaseoApi;
+    agent: {
+      id: string;
+      workspaceId: string;
+      provider: string;
+      cwd: string;
+      title: string | null;
+    };
+    info: WorkspaceInfo;
+    identity: ProjectIdentity;
+    markArchived?: boolean;
+  }): Promise<void> {
+    const { paseo, agent, info, identity, markArchived = false } = params;
+    if (distillInFlightByAgent.has(agent.id)) {
+      distillRerunByAgent.add(agent.id);
+      return;
+    }
+
+    distillInFlightByAgent.add(agent.id);
+    try {
+      const branchName = await getBranchName();
+      const afterSeq = lastDistilledSeqByAgent.get(agent.id) ?? 0;
+      const result = await distillAgentThread({
+        paseo,
+        store,
+        identity,
+        branchName,
+        workspaceId: agent.workspaceId,
+        workspaceTitle: info.title,
+        agentId: agent.id,
+        agentProvider: agent.provider,
+        agentCwd: agent.cwd || info.cwd,
+        agentTitle: agent.title,
+        configuredProvider: currentSettings.distillProvider,
+        afterSeq,
+        markArchived,
+      });
+
+      if (result.maxSeq > afterSeq) {
+        lastDistilledSeqByAgent.set(agent.id, result.maxSeq);
+      }
+
+      if (result.status === "distilled") {
+        console.log(
+          `[streams] distilled s${result.streamNumber}.t${result.threadNumber} (${agent.id.slice(0, 8)})${result.updatedBrief ? " + brief" : ""}`,
+        );
+        notifyWorkspace(agent.workspaceId);
+        scheduleProjectSync(
+          identity,
+          agent.workspaceId,
+          `distill s${result.streamNumber}.t${result.threadNumber}`,
+        );
+      } else if (result.status === "error") {
+        console.error(
+          `[streams] distillation failed for ${agent.id.slice(0, 8)}: ${result.reason ?? "unknown"}`,
+        );
+      }
+    } catch (error) {
+      console.error(`[streams] distillation error for ${agent.id.slice(0, 8)}:`, error);
+    } finally {
+      distillInFlightByAgent.delete(agent.id);
+      if (distillRerunByAgent.delete(agent.id) && currentSettings.autoDistill) {
+        void runDistillation({ paseo, agent, info, identity, markArchived });
+      }
+    }
+  }
+
+  function scheduleDistillation(params: {
+    paseo: PaseoApi;
+    agent: {
+      id: string;
+      workspaceId: string;
+      provider: string;
+      cwd: string;
+      title: string | null;
+    };
+    info: WorkspaceInfo;
+    identity: ProjectIdentity;
+  }): void {
+    clearTimeout(distillTimersByAgent.get(params.agent.id));
+    const timer = setTimeout(() => {
+      distillTimersByAgent.delete(params.agent.id);
+      void runDistillation(params);
+    }, DISTILL_DEBOUNCE_MS);
+    distillTimersByAgent.set(params.agent.id, timer);
+  }
+
+  const removeTurnAfterHook = server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
     if (agent.background || !agent.workspaceId) return;
     const info = await resolveWorkspaceInfo(paseo, agent.workspaceId);
     if (!info || !info.projectRoot || !isProjectEnabled(info.projectRoot)) return;
@@ -447,14 +545,61 @@ export default function contribute(server: PluginServerContext) {
       notifyWorkspace(agent.workspaceId);
       scheduleProjectSync(identity, agent.workspaceId, `materialize s${promoted.number}`);
     }
+
+    if (outcome.kind !== "completed" || !currentSettings.autoDistill) return;
+
+    if (manualCheckpointThisTurn.delete(agent.id)) {
+      // Agent already wrote an explicit checkpoint this turn; advance watermark without duplicating work.
+      try {
+        const tail = await paseo.agents.ref(agent.id).timeline.refetch({ direction: "tail", limit: 1 });
+        const maxSeq = tail.entries.reduce((max, e) => (e.seqEnd > max ? e.seqEnd : max), 0);
+        if (maxSeq > (lastDistilledSeqByAgent.get(agent.id) ?? 0)) {
+          lastDistilledSeqByAgent.set(agent.id, maxSeq);
+        }
+      } catch {
+        // Ignore watermark update error.
+      }
+      return;
+    }
+
+    scheduleDistillation({
+      paseo,
+      agent: {
+        id: agent.id,
+        workspaceId: agent.workspaceId,
+        provider: agent.provider,
+        cwd: agent.cwd,
+        title: agent.title,
+      },
+      info,
+      identity,
+    });
   });
 
   const removeAgentArchiveHook = server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
+    clearTimeout(distillTimersByAgent.get(agent.id));
+    distillTimersByAgent.delete(agent.id);
     if (agent.background || !agent.workspaceId) return;
     const info = await resolveWorkspaceInfo(paseo, agent.workspaceId);
     if (!info || !info.projectRoot || !isProjectEnabled(info.projectRoot)) return;
 
     const identity = await getIdentity(info.projectRoot, info.projectName);
+    if (currentSettings.autoDistill && !manualCheckpointThisTurn.delete(agent.id)) {
+      await runDistillation({
+        paseo,
+        agent: {
+          id: agent.id,
+          workspaceId: agent.workspaceId,
+          provider: agent.provider,
+          cwd: agent.cwd,
+          title: agent.title,
+        },
+        info,
+        identity,
+        markArchived: true,
+      });
+    }
+
     const storeDir = store.projectStoreDir(identity.storeSlug);
     const changed = await store.markThreadArchived(storeDir, agent.workspaceId, agent.id);
     if (changed) {
@@ -625,6 +770,10 @@ export default function contribute(server: PluginServerContext) {
       clearTimeout(timer);
     }
     syncTimersByProject.clear();
+    for (const timer of distillTimersByAgent.values()) {
+      clearTimeout(timer);
+    }
+    distillTimersByAgent.clear();
     for (const wsId of Array.from(watchersByWorkspace.keys())) {
       closeWatchers(wsId);
     }

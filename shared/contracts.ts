@@ -11,6 +11,8 @@ export const streamsSettings = defineSettings({
     allowedProjects: z.array(z.string()).default([]),
     branchPrefix: z.string().default("streams"),
     autoSync: z.boolean().default(true),
+    autoDistill: z.boolean().default(true),
+    distillProvider: z.string().default(""),
     maxSyncFileBytes: z.number().int().positive().default(2 * 1024 * 1024),
   }),
 });

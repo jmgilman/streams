@@ -149,6 +149,25 @@ export function StreamsSettingsScreen({ theme }: PluginSurfaceProps) {
           />
         </SettingsCard>
       </SettingsSection>
+
+      <SettingsSection title="Background Distillation">
+        <SettingsCard>
+          <SettingsSwitch
+            label="Auto-distill thread notes"
+            hint="Automatically distill refined thread continuation notes (and brief updates) in the background after substantive turns."
+            value={values.autoDistill}
+            disabled={saving}
+            onValueChange={(checked) => void update({ autoDistill: checked })}
+          />
+          <SettingsInput
+            label="Distiller provider/model (optional)"
+            hint="Leave blank to auto-pick a fast model on the agent's provider (e.g. omp/google-ai-ultra/gemini-3.5-flash-lite)."
+            initialValue={values.distillProvider}
+            disabled={saving}
+            onChangeText={(next) => void update({ distillProvider: next.trim() })}
+          />
+        </SettingsCard>
+      </SettingsSection>
     </>
   );
 }
