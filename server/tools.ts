@@ -12,6 +12,7 @@ export interface StreamToolDeps {
   getLiveAgents: (targetWorkspaceId?: string) => Promise<LiveAgentIndex>;
   onMutated: (workspaceId: string, reason: string) => void;
   onManualCheckpoint?: (agentId: string) => void;
+  readOnly?: boolean;
 }
 
 export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
@@ -24,6 +25,7 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
     getLiveAgents,
     onMutated,
     onManualCheckpoint,
+    readOnly = false,
   } = deps;
 
   const checkpointTool = defineAgentTool({
@@ -220,5 +222,8 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
     },
   });
 
+  if (readOnly) {
+    return [readThreadTool, inspectStreamTool, searchStreamsTool];
+  }
   return [checkpointTool, briefUpdateTool, readThreadTool, inspectStreamTool, searchStreamsTool];
 }

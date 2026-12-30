@@ -21,7 +21,7 @@ import {
   resolveProjectIdentity,
   sanitizeBranchSegment,
 } from "./server/git";
-import { buildStreamSystemPrompt } from "./server/prompt";
+import { buildStreamSystemPrompt, type ParentThreadContext } from "./server/prompt";
 import { type LiveAgentIndex, StreamsStore, formatStreamDir } from "./server/store";
 import { createStreamTools } from "./server/tools";
 
@@ -148,7 +148,7 @@ export default function contribute(server: PluginServerContext) {
   }
 
   async function getLiveAgentsIndex(paseo: PaseoApi, workspaceId?: string): Promise<LiveAgentIndex> {
-    const byId = new Map<string, { id: string; archivedAt: string | null; title: string | null }>();
+    const byId: LiveAgentIndex["byId"] = new Map();
     try {
       let cursor: string | undefined;
       for (let i = 0; i < 5; i += 1) {
@@ -161,6 +161,7 @@ export default function contribute(server: PluginServerContext) {
             id: entry.agent.id,
             archivedAt: entry.agent.archivedAt ?? null,
             title: entry.agent.title ?? null,
+            parentAgentId: entry.agent.labels["paseo.parent-agent-id"] ?? null,
           });
         }
         if (!page.pageInfo.hasMore || !page.pageInfo.nextCursor) break;
@@ -170,6 +171,25 @@ export default function contribute(server: PluginServerContext) {
       console.error("[streams] failed listing agents:", error);
     }
     return { byId };
+  }
+
+  function resolveRootParentAgentId(
+    agentId: string,
+    directParentId: string | null,
+    liveAgents: LiveAgentIndex,
+  ): string | null {
+    const firstParent = directParentId ?? liveAgents.byId.get(agentId)?.parentAgentId ?? null;
+    if (!firstParent) return null;
+
+    let current = firstParent;
+    const seen = new Set<string>([agentId, current]);
+    for (let depth = 0; depth < 16; depth += 1) {
+      const next = liveAgents.byId.get(current)?.parentAgentId ?? null;
+      if (!next || seen.has(next)) break;
+      seen.add(next);
+      current = next;
+    }
+    return current;
   }
 
   function notifyWorkspace(workspaceId: string): void {
@@ -465,6 +485,24 @@ export default function contribute(server: PluginServerContext) {
     const brief = stream ? (await store.readBrief(storeDir, stream.number)).content : "";
     const siblingStreams = await store.listStreamSummaries(storeDir);
 
+    const directParentId = request.labels["paseo.parent-agent-id"] ?? null;
+    const rootParentAgentId = resolveRootParentAgentId(request.agentId, directParentId, liveAgents);
+    let parentThread: ParentThreadContext | null = null;
+    if (rootParentAgentId) {
+      const matched = threads.find((t) => t.agentId === rootParentAgentId) ?? null;
+      const content =
+        stream && matched
+          ? await store.readThreadContent(storeDir, stream.number, matched.number)
+          : null;
+      parentThread = {
+        agentId: rootParentAgentId,
+        title: matched?.title ?? liveAgents.byId.get(rootParentAgentId)?.title ?? null,
+        threadNumber: matched?.number ?? null,
+        summary: matched?.summary ?? null,
+        notes: content?.entry.body ?? null,
+      };
+    }
+
     const prompt = buildStreamSystemPrompt({
       projectName: identity.displayName,
       workspaceTitle: info.title,
@@ -475,6 +513,7 @@ export default function contribute(server: PluginServerContext) {
       threads,
       currentAgentId: request.agentId,
       siblingStreams,
+      parentThread,
     });
 
     const tools = createStreamTools({
@@ -492,6 +531,7 @@ export default function contribute(server: PluginServerContext) {
         notifyWorkspace(wsId);
         scheduleProjectSync(identity, wsId, reason);
       },
+      readOnly: rootParentAgentId !== null,
     });
 
     return {
@@ -630,7 +670,7 @@ export default function contribute(server: PluginServerContext) {
       scheduleProjectSync(identity, agent.workspaceId, `materialize s${promoted.number}`);
     }
 
-    if (outcome.kind !== "completed" || !currentSettings.autoDistill) return;
+    if (agent.parentAgentId || outcome.kind !== "completed" || !currentSettings.autoDistill) return;
 
     if (hadManualCheckpoint) {
       // Agent already wrote an explicit checkpoint this turn; advance watermark without duplicating work.
@@ -664,7 +704,7 @@ export default function contribute(server: PluginServerContext) {
     clearTimeout(distillTimersByAgent.get(agent.id));
     distillTimersByAgent.delete(agent.id);
     const hadManualCheckpoint = manualCheckpointThisTurn.delete(agent.id);
-    if (agent.background || !agent.workspaceId) return;
+    if (agent.background || agent.parentAgentId || !agent.workspaceId) return;
     await settingsReady;
     const info = await resolveWorkspaceInfo(paseo, agent.workspaceId);
     if (!info || !info.projectRoot) return;

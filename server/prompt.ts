@@ -1,7 +1,16 @@
 import type { ScratchFile, StreamMeta, StreamSummary, ThreadEntry } from "../shared/contracts";
 
 const MAX_BRIEF_LINES = 60;
+const MAX_PARENT_THREAD_LINES = 120;
 const MAX_SIBLING_STREAMS = 8;
+
+export interface ParentThreadContext {
+  agentId: string;
+  title: string | null;
+  threadNumber: number | null;
+  summary: string | null;
+  notes: string | null;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes}B`;
@@ -19,6 +28,7 @@ export function buildStreamSystemPrompt(params: {
   threads: ThreadEntry[];
   currentAgentId: string;
   siblingStreams: StreamSummary[];
+  parentThread?: ParentThreadContext | null;
 }): string {
   const {
     projectName,
@@ -30,7 +40,9 @@ export function buildStreamSystemPrompt(params: {
     threads,
     currentAgentId,
     siblingStreams,
+    parentThread = null,
   } = params;
+  const isSubagent = parentThread !== null;
 
   const lines: string[] = [];
   const header = stream
@@ -52,9 +64,11 @@ export function buildStreamSystemPrompt(params: {
   lines.push(
     "  - **Do NOT put** cloned repositories, `node_modules`, build artifacts, large binaries/dumps, or throwaway single-turn scratch here — use `/tmp` or `local://` for those. Stream files are **never** a substitute for permanent repository docs (README, ADRs, architecture/user docs).",
   );
-  lines.push(
-    "  - Writing a file into `$STREAM_SCRATCH` or calling `stream_checkpoint` / `stream_brief_update` automatically materializes this stream.",
-  );
+  if (!isSubagent) {
+    lines.push(
+      "  - Writing a file into `$STREAM_SCRATCH` or calling `stream_checkpoint` / `stream_brief_update` automatically materializes this stream.",
+    );
+  }
 
   const trimmedBrief = brief.trim();
   if (trimmedBrief) {
@@ -66,6 +80,39 @@ export function buildStreamSystemPrompt(params: {
       lines.push(`... (${briefLines.length - MAX_BRIEF_LINES} more lines truncated; keep brief.md concise)`);
     } else {
       lines.push(...briefLines);
+    }
+  }
+
+  if (parentThread) {
+    lines.push("");
+    lines.push("## Parent Thread Context");
+    if (parentThread.threadNumber !== null) {
+      const numLabel = `t${String(parentThread.threadNumber).padStart(2, "0")}`;
+      const titleLabel = parentThread.title ? ` (${parentThread.title})` : "";
+      lines.push(
+        `You are a subagent working under thread **${numLabel}**${titleLabel} [agentId=${parentThread.agentId}]. Do not create a separate thread; report outcomes back to your parent thread.`,
+      );
+      if (parentThread.summary) {
+        lines.push(`- **Summary:** ${parentThread.summary}`);
+      }
+      const trimmedNotes = (parentThread.notes ?? "").trim();
+      if (trimmedNotes) {
+        lines.push("");
+        const noteLines = trimmedNotes.split(/\r?\n/);
+        if (noteLines.length > MAX_PARENT_THREAD_LINES) {
+          lines.push(...noteLines.slice(0, MAX_PARENT_THREAD_LINES));
+          lines.push(
+            `... (${noteLines.length - MAX_PARENT_THREAD_LINES} more lines truncated; call \`stream_read_thread("${numLabel}")\` for full notes)`,
+          );
+        } else {
+          lines.push(...noteLines);
+        }
+      }
+    } else {
+      const titleLabel = parentThread.title ? ` (${parentThread.title})` : "";
+      lines.push(
+        `You are a subagent working under parent tab${titleLabel} [agentId=${parentThread.agentId}]. That thread has not recorded a checkpoint yet; report outcomes back to your parent thread.`,
+      );
     }
   }
 
@@ -86,14 +133,21 @@ export function buildStreamSystemPrompt(params: {
   lines.push("");
   lines.push("## Threads in This Stream");
   if (threads.length === 0) {
-    lines.push("- (no checkpoints recorded yet — call `stream_checkpoint` when you reach a meaningful milestone or handoff)");
+    lines.push(
+      isSubagent
+        ? "- (no thread checkpoints recorded yet)"
+        : "- (no checkpoints recorded yet — call `stream_checkpoint` when you reach a meaningful milestone or handoff)",
+    );
   } else {
     for (const t of threads) {
       const isSelf = t.agentId === currentAgentId;
+      const isParent = parentThread !== null && t.agentId === parentThread.agentId;
       const numLabel = `t${String(t.number).padStart(2, "0")}`;
       let stateTag: string;
       if (isSelf) {
         stateTag = "this tab";
+      } else if (isParent) {
+        stateTag = `parent thread: agentId=${t.agentId}`;
       } else if (t.reachability === "live") {
         stateTag = `live: agentId=${t.agentId}`;
       } else if (t.reachability === "archived") {
@@ -123,7 +177,9 @@ export function buildStreamSystemPrompt(params: {
 
   lines.push("");
   lines.push(
-    "Tools: `stream_checkpoint` (record/update this thread's continuation notes), `stream_brief_update` (update this stream's current brief), `stream_read_thread` (read any thread's notes), `stream_inspect` (inspect another stream `#N`), `stream_search` (search active & archived streams in this project).",
+    isSubagent
+      ? "Tools (read-only for subagents): `stream_read_thread` (read any thread's notes), `stream_inspect` (inspect another stream `#N`), `stream_search` (search active & archived streams in this project)."
+      : "Tools: `stream_checkpoint` (record/update this thread's continuation notes), `stream_brief_update` (update this stream's current brief), `stream_read_thread` (read any thread's notes), `stream_inspect` (inspect another stream `#N`), `stream_search` (search active & archived streams in this project).",
   );
 
   return lines.join("\n");

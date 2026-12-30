@@ -31,7 +31,10 @@ import {
 } from "./git";
 
 export interface LiveAgentIndex {
-  byId: Map<string, { id: string; archivedAt: string | null; title: string | null }>;
+  byId: Map<
+    string,
+    { id: string; archivedAt: string | null; title: string | null; parentAgentId?: string | null }
+  >;
 }
 
 export interface SearchHit {
