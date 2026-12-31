@@ -9,86 +9,24 @@ import {
 import { Icon, Loading, Markdown, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, type PressableStateCallbackType, Text, View } from "react-native";
 import {
   type ScratchFile,
   type ThreadReachability,
   createScratchFileRpc,
   getWorkspaceStreamRpc,
+  initStreamBriefRpc,
   streamsSettings,
   syncWorkspaceStreamRpc,
   watchWorkspaceStreamSub,
 } from "../shared/contracts";
 
+type HoverableState = PressableStateCallbackType & { hovered?: boolean };
+
 const BRIEF_COLLAPSED_HEIGHT = 172;
 const BRIEF_LONG_LINE_THRESHOLD = 9;
 const BRIEF_LONG_CHAR_THRESHOLD = 360;
-
-type TreeDirNode = {
-  kind: "dir";
-  name: string;
-  path: string;
-  children: TreeNode[];
-};
-
-type TreeFileNode = {
-  kind: "file";
-  name: string;
-  path: string;
-  file: ScratchFile;
-};
-
-type TreeNode = TreeDirNode | TreeFileNode;
-
-const CODE_EXTENSIONS: Record<string, true> = {
-  ts: true,
-  tsx: true,
-  js: true,
-  jsx: true,
-  mjs: true,
-  cjs: true,
-  go: true,
-  py: true,
-  rs: true,
-  c: true,
-  cpp: true,
-  h: true,
-  java: true,
-  rb: true,
-  sql: true,
-  json: true,
-  yaml: true,
-  yml: true,
-  toml: true,
-  xml: true,
-  html: true,
-  css: true,
-  cue: true,
-};
-
-const SHELL_EXTENSIONS: Record<string, true> = {
-  sh: true,
-  bash: true,
-  zsh: true,
-  fish: true,
-};
-
-const IMAGE_EXTENSIONS: Record<string, true> = {
-  png: true,
-  jpg: true,
-  jpeg: true,
-  gif: true,
-  webp: true,
-  svg: true,
-};
-
-const TEXT_EXTENSIONS: Record<string, true> = {
-  md: true,
-  mdx: true,
-  txt: true,
-  log: true,
-  csv: true,
-};
+const TREE_INDENT_PER_LEVEL = 12;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -96,108 +34,171 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function fileIconName(name: string): "Terminal" | "FileCode" | "Image" | "FileText" | "File" {
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0) return "File";
-  const ext = name.slice(dot + 1).toLowerCase();
-  if (SHELL_EXTENSIONS[ext]) return "Terminal";
-  if (CODE_EXTENSIONS[ext]) return "FileCode";
-  if (IMAGE_EXTENSIONS[ext]) return "Image";
-  if (TEXT_EXTENSIONS[ext]) return "FileText";
+function reachabilityColor(
+  r: ThreadReachability,
+  colors: PluginWorkspacePanelProps["theme"]["colors"],
+): string {
+  if (r === "live") return colors.statusSuccess;
+  if (r === "archived") return colors.foregroundMuted;
+  return colors.accent;
+}
+
+function fileIconName(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".md") || lower.endsWith(".txt") || lower.endsWith(".log")) {
+    return "FileText";
+  }
+  if (lower.endsWith(".sh") || lower.endsWith(".bash") || lower.endsWith(".zsh")) {
+    return "Terminal";
+  }
+  if (
+    lower.endsWith(".ts") ||
+    lower.endsWith(".tsx") ||
+    lower.endsWith(".js") ||
+    lower.endsWith(".jsx") ||
+    lower.endsWith(".json") ||
+    lower.endsWith(".yaml") ||
+    lower.endsWith(".yml") ||
+    lower.endsWith(".toml") ||
+    lower.endsWith(".py") ||
+    lower.endsWith(".go") ||
+    lower.endsWith(".rs") ||
+    lower.endsWith(".sql")
+  ) {
+    return "FileCode";
+  }
+  if (
+    lower.endsWith(".png") ||
+    lower.endsWith(".jpg") ||
+    lower.endsWith(".jpeg") ||
+    lower.endsWith(".webp") ||
+    lower.endsWith(".svg")
+  ) {
+    return "Image";
+  }
   return "File";
 }
 
-function reachabilityColor(
-  reachability: ThreadReachability,
-  colors: PluginWorkspacePanelProps["theme"]["colors"],
-): string {
-  if (reachability === "live") return colors.statusSuccess;
-  if (reachability === "archived") return colors.foregroundMuted;
-  return colors.statusWarning;
+interface TreeDirNode {
+  kind: "dir";
+  name: string;
+  path: string;
+  children: TreeNode[];
 }
 
-function sortTreeNodes(nodes: TreeNode[]): TreeNode[] {
-  nodes.sort((a, b) => {
-    if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
-  for (const node of nodes) {
-    if (node.kind === "dir") sortTreeNodes(node.children);
-  }
-  return nodes;
+interface TreeFileNode {
+  kind: "file";
+  name: string;
+  path: string;
+  file: ScratchFile;
 }
 
-function buildScratchTree(files: ScratchFile[]): TreeNode[] {
-  const root: TreeNode[] = [];
-  const dirMap = new Map<string, TreeDirNode>();
+type TreeNode = TreeDirNode | TreeFileNode;
+
+function buildScratchTree(files: readonly ScratchFile[]): TreeNode[] {
+  const root: TreeDirNode = { kind: "dir", name: "", path: "", children: [] };
 
   for (const file of files) {
     const parts = file.relPath.split("/").filter(Boolean);
     if (parts.length === 0) continue;
-
-    let currentChildren = root;
-    let currentPath = "";
+    let current = root;
+    let accPath = "";
     for (let i = 0; i < parts.length - 1; i += 1) {
-      const segment = parts[i];
-      currentPath = currentPath ? `${currentPath}/${segment}` : segment;
-      let dirNode = dirMap.get(currentPath);
-      if (!dirNode) {
-        dirNode = { kind: "dir", name: segment, path: currentPath, children: [] };
-        dirMap.set(currentPath, dirNode);
-        currentChildren.push(dirNode);
+      const seg = parts[i];
+      accPath = accPath ? `${accPath}/${seg}` : seg;
+      let dir = current.children.find(
+        (c): c is TreeDirNode => c.kind === "dir" && c.name === seg,
+      );
+      if (!dir) {
+        dir = { kind: "dir", name: seg, path: accPath, children: [] };
+        current.children.push(dir);
       }
-      currentChildren = dirNode.children;
+      current = dir;
     }
-
-    const fileName = parts[parts.length - 1];
-    currentChildren.push({
+    const leafName = parts[parts.length - 1];
+    current.children.push({
       kind: "file",
-      name: fileName,
+      name: leafName,
       path: file.relPath,
       file,
     });
   }
 
-  return sortTreeNodes(root);
+  const sortNodes = (nodes: TreeNode[]): TreeNode[] => {
+    nodes.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    });
+    for (const node of nodes) {
+      if (node.kind === "dir") sortNodes(node.children);
+    }
+    return nodes;
+  };
+
+  return sortNodes(root.children);
 }
 
 type FlatTreeRow =
-  | { kind: "dir"; node: TreeDirNode; depth: number; collapsed: boolean }
-  | { kind: "file"; node: TreeFileNode; depth: number };
+  | { kind: "dir"; depth: number; node: TreeDirNode; collapsed: boolean }
+  | { kind: "file"; depth: number; node: TreeFileNode };
 
 function flattenTree(
-  nodes: TreeNode[],
+  nodes: readonly TreeNode[],
   collapsedDirs: Record<string, true>,
   depth = 0,
-  out: FlatTreeRow[] = [],
 ): FlatTreeRow[] {
+  const rows: FlatTreeRow[] = [];
   for (const node of nodes) {
     if (node.kind === "dir") {
       const collapsed = Boolean(collapsedDirs[node.path]);
-      out.push({ kind: "dir", node, depth, collapsed });
+      rows.push({ kind: "dir", depth, node, collapsed });
       if (!collapsed) {
-        flattenTree(node.children, collapsedDirs, depth + 1, out);
+        rows.push(...flattenTree(node.children, collapsedDirs, depth + 1));
       }
     } else {
-      out.push({ kind: "file", node, depth });
+      rows.push({ kind: "file", depth, node });
     }
   }
-  return out;
+  return rows;
 }
 
-export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWorkspacePanelProps) {
+function findBlockedScratchFile(
+  warning: string | null,
+  scratchFiles: readonly ScratchFile[],
+): ScratchFile | null {
+  if (!warning) return null;
+  for (const file of scratchFiles) {
+    if (warning.includes(file.relPath) || warning.includes(file.name)) {
+      return file;
+    }
+  }
+  return null;
+}
+
+export function StreamPanel({
+  workspaceId,
+  navigation,
+  theme,
+  layout,
+  openScreen,
+}: PluginWorkspacePanelProps) {
   const { colors } = theme;
+  const fsXs = Math.max(10, (theme.fontSize?.sm ?? 12) - 1);
+  const fsSm = theme.fontSize?.sm ?? 12;
+  const fsBase = theme.fontSize?.base ?? 13;
+
   const toast = useToast();
   const workspaceLayout = useWorkspaceLayout(workspaceId);
-  const workspace = useWorkspace(workspaceId, (ws) => ({
-    title: ws.title || ws.name,
-    projectRootPath: ws.projectRootPath,
-    projectDisplayName: ws.projectDisplayName,
+  const workspace = useWorkspace(workspaceId, (w) => ({
+    title: w.title || w.name,
+    projectDisplayName: w.projectDisplayName,
+    projectRootPath: w.projectRootPath,
   }));
-
   const settings = useSettings(streamsSettings);
+
   const getStream = useRpc(getWorkspaceStreamRpc);
   const createScratch = useRpc(createScratchFileRpc);
+  const initBrief = useRpc(initStreamBriefRpc);
   const syncStream = useRpc(syncWorkspaceStreamRpc);
 
   const workspaceIdRef = useRef(workspaceId);
@@ -226,11 +227,6 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
     setCollapsedDirs({});
   }, [workspaceId]);
 
-  const currentBriefText = query.data?.brief ?? "";
-  useEffect(() => {
-    setBriefNaturalHeight(0);
-  }, [currentBriefText]);
-
   const createFileMutation = useMutation({
     mutationFn: async (filename: string) => {
       const targetWorkspaceId = workspaceId;
@@ -244,6 +240,25 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
       void query.refetch();
       workspaceLayout.open(
         { panelId: "paseo/file", params: { path: res.absPath } },
+        { placement: { type: "beside" } },
+      );
+    },
+    onError: (err) => {
+      toast.show(err instanceof Error ? err.message : String(err), { variant: "error" });
+    },
+  });
+
+  const initBriefMutation = useMutation({
+    mutationFn: async () => {
+      const targetWorkspaceId = workspaceId;
+      const res = await initBrief({ workspaceId: targetWorkspaceId });
+      return { res, targetWorkspaceId };
+    },
+    onSuccess: ({ res, targetWorkspaceId }) => {
+      if (workspaceIdRef.current !== targetWorkspaceId) return;
+      void query.refetch();
+      workspaceLayout.open(
+        { panelId: "paseo/file", params: { path: res.briefPath } },
         { placement: { type: "beside" } },
       );
     },
@@ -300,19 +315,26 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
       },
       streamNumber: {
         color: colors.accent,
-        fontSize: 12,
+        fontSize: fsSm,
         fontWeight: "700" as const,
         fontVariant: ["tabular-nums" as const],
+        flexShrink: 0,
       },
       streamTitle: {
         color: colors.foreground,
-        fontSize: 13,
+        fontSize: fsBase,
         fontWeight: "600" as const,
         flexShrink: 1,
       },
+      metaRow: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 4,
+        minWidth: 0,
+      },
       metaLine: {
         color: colors.foregroundMuted,
-        fontSize: 11,
+        fontSize: fsXs,
       },
       scrollContent: {
         paddingBottom: 20,
@@ -328,7 +350,7 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
         borderBottomColor: colors.border,
         borderBottomWidth: 1,
         paddingVertical: 10,
-        gap: 6,
+        gap: 4,
       },
       treeHeaderPad: {
         paddingHorizontal: layout.compact ? 12 : 14,
@@ -341,7 +363,7 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
       },
       sectionTitle: {
         color: colors.foregroundMuted,
-        fontSize: 11,
+        fontSize: fsXs,
         fontWeight: "600" as const,
         textTransform: "uppercase" as const,
         letterSpacing: 0.6,
@@ -351,57 +373,73 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
         alignItems: "center" as const,
         gap: 4,
         paddingHorizontal: 6,
-        paddingVertical: 2,
+        paddingVertical: 3,
         borderRadius: 4,
       },
       ghostButtonText: {
         color: colors.foregroundMuted,
-        fontSize: 11,
+        fontSize: fsXs,
         fontWeight: "500" as const,
       },
       iconButton: {
-        padding: 4,
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 4,
+        paddingHorizontal: 5,
+        paddingVertical: 4,
         borderRadius: 4,
       },
-      briefCollapsed: {
+      briefCollapsedWrap: {
         maxHeight: BRIEF_COLLAPSED_HEIGHT,
         overflow: "hidden" as const,
+        borderBottomColor: colors.border,
+        borderBottomWidth: 1,
+        paddingBottom: 2,
       },
       expandToggle: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
         gap: 4,
         alignSelf: "flex-start" as const,
+        paddingHorizontal: 4,
         paddingVertical: 2,
+        marginHorizontal: -4,
+        borderRadius: 4,
       },
       expandToggleText: {
         color: colors.accent,
-        fontSize: 11,
+        fontSize: fsXs,
         fontWeight: "500" as const,
       },
       treeRow: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
-        paddingVertical: 4,
+        paddingVertical: 6,
         paddingRight: layout.compact ? 12 : 14,
-        gap: 6,
+        gap: 8,
       },
       treeLabel: {
         color: colors.foreground,
-        fontSize: 13,
+        fontSize: fsBase,
         flex: 1,
         minWidth: 0,
       },
+      treeMetaWrap: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 4,
+        flexShrink: 0,
+      },
       treeMeta: {
         color: colors.foregroundMuted,
-        fontSize: 11,
+        fontSize: fsXs,
         fontVariant: ["tabular-nums" as const],
       },
       listRow: {
         flexDirection: "row" as const,
         alignItems: "flex-start" as const,
         justifyContent: "space-between" as const,
-        paddingVertical: 5,
+        paddingVertical: 6,
         paddingHorizontal: 6,
         marginHorizontal: -6,
         borderRadius: 5,
@@ -414,19 +452,25 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
       },
       rowTitle: {
         color: colors.foreground,
-        fontSize: 12,
+        fontSize: fsSm,
         fontWeight: "500" as const,
       },
       rowSub: {
         color: colors.foregroundMuted,
-        fontSize: 11,
+        fontSize: fsXs,
         lineHeight: 15,
+      },
+      threadRight: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 6,
+        flexShrink: 0,
       },
       statusPill: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
         gap: 4,
-        paddingTop: 2,
+        flexShrink: 0,
       },
       statusDot: {
         width: 6,
@@ -434,12 +478,12 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
         borderRadius: 3,
       },
       statusText: {
-        fontSize: 11,
+        fontSize: fsXs,
         fontWeight: "500" as const,
       },
       muted: {
         color: colors.foregroundMuted,
-        fontSize: 12,
+        fontSize: fsSm,
       },
       inputRow: {
         flexDirection: "row" as const,
@@ -455,7 +499,7 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
         paddingHorizontal: 8,
         paddingVertical: 5,
         color: colors.foreground,
-        fontSize: 12,
+        fontSize: fsSm,
       },
       createButton: {
         paddingHorizontal: 9,
@@ -465,7 +509,7 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
       },
       createButtonText: {
         color: colors.foreground,
-        fontSize: 12,
+        fontSize: fsSm,
         fontWeight: "500" as const,
       },
       primaryButton: {
@@ -480,8 +524,37 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
       },
       primaryButtonText: {
         color: colors.accentForeground,
-        fontSize: 13,
+        fontSize: fsBase,
         fontWeight: "600" as const,
+      },
+      secondaryButton: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 5,
+        paddingHorizontal: 9,
+        paddingVertical: 6,
+        borderRadius: 5,
+        backgroundColor: colors.surface1,
+        borderColor: colors.border,
+        borderWidth: 1,
+      },
+      secondaryButtonText: {
+        color: colors.foreground,
+        fontSize: fsSm,
+        fontWeight: "500" as const,
+      },
+      onboardingCard: {
+        backgroundColor: colors.surface1,
+        borderColor: colors.border,
+        borderWidth: 1,
+        borderRadius: 6,
+        padding: 10,
+        gap: 8,
+      },
+      actionRow: {
+        flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
+        gap: 6,
       },
       warningBanner: {
         backgroundColor: colors.surface2,
@@ -491,17 +564,24 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
         paddingHorizontal: 8,
         paddingVertical: 6,
         marginTop: 4,
+        gap: 6,
+      },
+      warningRow: {
+        flexDirection: "row" as const,
+        alignItems: "flex-start" as const,
+        gap: 6,
       },
       warningText: {
         color: colors.statusWarning,
-        fontSize: 11,
+        fontSize: fsXs,
+        flex: 1,
       },
       disabledWrap: {
         padding: layout.compact ? 12 : 14,
         gap: 10,
       },
     }),
-    [colors, layout.compact],
+    [colors, layout.compact, fsXs, fsSm, fsBase],
   );
 
   const openFileBeside = (absPath: string) => {
@@ -522,6 +602,11 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
     });
   };
 
+  const closeNewFileInput = () => {
+    setNewFileOpen(false);
+    setNewFileName("");
+  };
+
   if (query.isLoading && !query.data) {
     return <Loading />;
   }
@@ -529,9 +614,22 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
   if (query.isError || !query.data) {
     return (
       <View style={[styles.root, styles.disabledWrap]}>
-        <Text style={{ color: colors.statusDanger }}>
-          Failed to load stream: {query.error instanceof Error ? query.error.message : "Unknown error"}
+        <Text style={{ color: colors.statusDanger, fontSize: fsSm }}>
+          Failed to load stream:{" "}
+          {query.error instanceof Error ? query.error.message : "Unknown error"}
         </Text>
+        <Pressable
+          accessibilityRole="button"
+          style={({ hovered, pressed }: HoverableState) => [
+            styles.secondaryButton,
+            { alignSelf: "flex-start" },
+            hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+          ]}
+          onPress={() => void query.refetch()}
+        >
+          <Icon name="RefreshCw" size={12} color={colors.foreground} />
+          <Text style={styles.secondaryButtonText}>Retry</Text>
+        </Pressable>
       </View>
     );
   }
@@ -568,13 +666,22 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
         {targetRoot && settings.status === "ready" ? (
           <Pressable
             accessibilityRole="button"
-            style={styles.primaryButton}
+            style={({ hovered, pressed }: HoverableState) => [
+              styles.primaryButton,
+              hovered || pressed ? { opacity: 0.9 } : null,
+              settings.saving ? { opacity: 0.6 } : null,
+            ]}
             disabled={settings.saving}
             onPress={() => void handleEnableProject()}
           >
             <Icon name="Plus" size={14} color={colors.accentForeground} />
             <Text style={styles.primaryButtonText}>Enable for {data.projectName}</Text>
           </Pressable>
+        ) : !targetRoot ? (
+          <Text style={styles.muted}>
+            This workspace has no project directory on disk, so it cannot be added to the Streams
+            allowlist.
+          </Text>
         ) : null}
       </ScrollView>
     );
@@ -587,6 +694,8 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
     briefLines > BRIEF_LONG_LINE_THRESHOLD ||
     briefTrimmed.length > BRIEF_LONG_CHAR_THRESHOLD ||
     briefNaturalHeight > BRIEF_COLLAPSED_HEIGHT + 8;
+  const blockedFile = findBlockedScratchFile(data.lastSyncWarning, data.scratchFiles);
+  const canSubmitNewFile = newFileName.trim().length > 0 && !createFileMutation.isPending;
 
   return (
     <View style={styles.root}>
@@ -604,10 +713,14 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
           {data.hasRemote ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Sync stream to git"
-              style={({ pressed }) => [
+              accessibilityLabel={
+                syncMutation.isPending ? "Syncing stream to git" : "Sync stream to git"
+              }
+              accessibilityState={{ busy: syncMutation.isPending, disabled: syncMutation.isPending }}
+              style={({ hovered, pressed }: HoverableState) => [
                 styles.iconButton,
-                pressed ? { backgroundColor: colors.surface2 } : null,
+                hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                syncMutation.isPending ? { opacity: 0.7 } : null,
               ]}
               disabled={syncMutation.isPending}
               onPress={() => syncMutation.mutate()}
@@ -617,82 +730,162 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
                 size={13}
                 color={syncMutation.isPending ? colors.accent : colors.foregroundMuted}
               />
+              {syncMutation.isPending ? (
+                <Text style={[styles.ghostButtonText, { color: colors.accent }]}>Syncing...</Text>
+              ) : null}
             </Pressable>
           ) : null}
         </View>
-
-        <Text style={styles.metaLine} numberOfLines={1}>
-          {data.projectName} · {data.hasRemote && data.gitBranch ? data.gitBranch : "local-only"}
-        </Text>
-
-        {!data.materialized ? (
-          <Text style={styles.metaLine}>
-            Materializes on first scratch file or thread checkpoint
+        <View style={styles.metaRow}>
+          <Text style={[styles.metaLine, { flexShrink: 1 }]} numberOfLines={1}>
+            {data.projectName}
           </Text>
-        ) : null}
-
+          <Text style={styles.metaLine}>·</Text>
+          <Text style={[styles.metaLine, { flexShrink: 0 }]} numberOfLines={1}>
+            {data.gitBranch ?? "local-only"}
+          </Text>
+        </View>
         {data.lastSyncWarning ? (
           <View style={styles.warningBanner}>
-            <Text style={styles.warningText}>{data.lastSyncWarning}</Text>
+            <View style={styles.warningRow}>
+              <Icon name="AlertTriangle" size={13} color={colors.statusWarning} />
+              <Text style={styles.warningText}>{data.lastSyncWarning}</Text>
+            </View>
+            <View style={styles.actionRow}>
+              {blockedFile ? (
+                <Pressable
+                  accessibilityRole="button"
+                  style={({ hovered, pressed }: HoverableState) => [
+                    styles.ghostButton,
+                    hovered || pressed ? { backgroundColor: colors.surface1 } : null,
+                  ]}
+                  onPress={() => openFileBeside(blockedFile.absPath)}
+                >
+                  <Icon name="FileEdit" size={11} color={colors.foreground} />
+                  <Text style={[styles.ghostButtonText, { color: colors.foreground }]}>
+                    Open {blockedFile.name}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {data.hasRemote ? (
+                <Pressable
+                  accessibilityRole="button"
+                  style={({ hovered, pressed }: HoverableState) => [
+                    styles.ghostButton,
+                    hovered || pressed ? { backgroundColor: colors.surface1 } : null,
+                  ]}
+                  disabled={syncMutation.isPending}
+                  onPress={() => syncMutation.mutate()}
+                >
+                  <Icon name="RefreshCw" size={11} color={colors.foreground} />
+                  <Text style={[styles.ghostButtonText, { color: colors.foreground }]}>Retry</Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
         ) : null}
       </View>
 
       <ScrollView style={styles.root} contentContainerStyle={styles.scrollContent}>
-        {/* Brief */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Brief</Text>
-            {data.briefPath ? (
-              <Pressable
-                accessibilityRole="button"
-                style={({ pressed }) => [
-                  styles.ghostButton,
-                  pressed ? { backgroundColor: colors.surface2 } : null,
-                ]}
-                onPress={() => openFileBeside(data.briefPath!)}
-              >
-                <Icon name="FileEdit" size={11} color={colors.foregroundMuted} />
-                <Text style={styles.ghostButtonText}>Open</Text>
-              </Pressable>
-            ) : null}
-          </View>
-
-          {briefTrimmed ? (
-            <>
-              <View style={!briefExpanded && briefOverflows ? styles.briefCollapsed : undefined}>
-                <View
-                  onLayout={(e) => {
-                    const h = e.nativeEvent.layout.height;
-                    if (Math.abs(h - briefNaturalHeight) > 1) {
-                      setBriefNaturalHeight(h);
-                    }
-                  }}
-                >
-                  <Markdown>{briefTrimmed}</Markdown>
-                </View>
-              </View>
-              {briefOverflows ? (
+        {/* Unmaterialized stream onboarding */}
+        {!data.materialized ? (
+          <View style={styles.section}>
+            <View style={styles.onboardingCard}>
+              <Text style={styles.rowTitle}>Stream pending first artifact</Text>
+              <Text style={styles.muted}>
+                Streams materialize automatically when an agent checkpoints, updates the brief, or
+                writes a file into $STREAM_SCRATCH.
+              </Text>
+              <View style={styles.actionRow}>
                 <Pressable
                   accessibilityRole="button"
-                  style={styles.expandToggle}
-                  onPress={() => setBriefExpanded((v) => !v)}
+                  style={({ hovered, pressed }: HoverableState) => [
+                    styles.secondaryButton,
+                    hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                    initBriefMutation.isPending ? { opacity: 0.6 } : null,
+                  ]}
+                  disabled={initBriefMutation.isPending}
+                  onPress={() => initBriefMutation.mutate()}
                 >
-                  <Icon
-                    name={briefExpanded ? "ChevronUp" : "ChevronDown"}
-                    size={12}
-                    color={colors.accent}
-                  />
-                  <Text style={styles.expandToggleText}>
-                    {briefExpanded ? "Show less" : "Show full brief"}
+                  <Icon name="FileEdit" size={12} color={colors.foreground} />
+                  <Text style={styles.secondaryButtonText}>
+                    {initBriefMutation.isPending ? "Creating..." : "Create brief"}
                   </Text>
                 </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  style={({ hovered, pressed }: HoverableState) => [
+                    styles.secondaryButton,
+                    hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                  ]}
+                  onPress={() => setNewFileOpen(true)}
+                >
+                  <Icon name="FilePlus" size={12} color={colors.foreground} />
+                  <Text style={styles.secondaryButtonText}>New scratch file</Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        ) : (
+          /* Brief */
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Brief</Text>
+              {data.briefPath ? (
+                <Pressable
+                  accessibilityRole="button"
+                  style={({ hovered, pressed }: HoverableState) => [
+                    styles.ghostButton,
+                    hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                  ]}
+                  onPress={() => openFileBeside(data.briefPath!)}
+                >
+                  <Icon name="FileEdit" size={11} color={colors.foregroundMuted} />
+                  <Text style={styles.ghostButtonText}>Open</Text>
+                </Pressable>
               ) : null}
-            </>
-          ) : (
-            <Text style={styles.muted}>No stream brief yet.</Text>
-          )}
-        </View>
+            </View>
+
+            {briefTrimmed ? (
+              <>
+                <View style={!briefExpanded && briefOverflows ? styles.briefCollapsedWrap : undefined}>
+                  <View
+                    onLayout={(e) => {
+                      const h = e.nativeEvent.layout.height;
+                      if (Math.abs(h - briefNaturalHeight) > 1) {
+                        setBriefNaturalHeight(h);
+                      }
+                    }}
+                  >
+                    <Markdown>{briefTrimmed}</Markdown>
+                  </View>
+                </View>
+                {briefOverflows ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: briefExpanded }}
+                    style={({ hovered, pressed }: HoverableState) => [
+                      styles.expandToggle,
+                      hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                    ]}
+                    onPress={() => setBriefExpanded((v) => !v)}
+                  >
+                    <Icon
+                      name={briefExpanded ? "ChevronUp" : "ChevronDown"}
+                      size={12}
+                      color={colors.accent}
+                    />
+                    <Text style={styles.expandToggleText}>
+                      {briefExpanded ? "Show less" : "Show full brief"}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </>
+            ) : (
+              <Text style={styles.muted}>No stream brief yet.</Text>
+            )}
+          </View>
+        )}
 
         {/* Scratch File Tree */}
         <View style={styles.treeSection}>
@@ -700,14 +893,24 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
             <Text style={styles.sectionTitle}>Scratch ({data.scratchFiles.length})</Text>
             <Pressable
               accessibilityRole="button"
-              style={({ pressed }) => [
+              style={({ hovered, pressed }: HoverableState) => [
                 styles.ghostButton,
-                pressed ? { backgroundColor: colors.surface2 } : null,
+                hovered || pressed ? { backgroundColor: colors.surface2 } : null,
               ]}
-              onPress={() => setNewFileOpen((v) => !v)}
+              onPress={() => {
+                if (newFileOpen) {
+                  closeNewFileInput();
+                } else {
+                  setNewFileOpen(true);
+                }
+              }}
             >
-              <Icon name="FilePlus" size={11} color={colors.foregroundMuted} />
-              <Text style={styles.ghostButtonText}>New file</Text>
+              <Icon
+                name={newFileOpen ? "X" : "FilePlus"}
+                size={11}
+                color={colors.foregroundMuted}
+              />
+              <Text style={styles.ghostButtonText}>{newFileOpen ? "Cancel" : "New file"}</Text>
             </Pressable>
           </View>
 
@@ -719,19 +922,39 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
                 placeholderTextColor={colors.foregroundMuted}
                 value={newFileName}
                 onChangeText={setNewFileName}
+                autoFocus
+                autoCapitalize="none"
+                autoCorrect={false}
+                onKeyPress={(e) => {
+                  if (e.nativeEvent.key === "Escape") {
+                    closeNewFileInput();
+                  }
+                }}
                 onSubmitEditing={() => {
-                  if (newFileName.trim()) createFileMutation.mutate(newFileName.trim());
+                  if (canSubmitNewFile) createFileMutation.mutate(newFileName.trim());
                 }}
               />
               <Pressable
                 accessibilityRole="button"
-                style={styles.createButton}
-                disabled={!newFileName.trim() || createFileMutation.isPending}
+                accessibilityState={{
+                  disabled: !canSubmitNewFile,
+                  busy: createFileMutation.isPending,
+                }}
+                style={({ hovered, pressed }: HoverableState) => [
+                  styles.createButton,
+                  !canSubmitNewFile ? { opacity: 0.45 } : null,
+                  canSubmitNewFile && (hovered || pressed)
+                    ? { backgroundColor: colors.accent }
+                    : null,
+                ]}
+                disabled={!canSubmitNewFile}
                 onPress={() => {
-                  if (newFileName.trim()) createFileMutation.mutate(newFileName.trim());
+                  if (canSubmitNewFile) createFileMutation.mutate(newFileName.trim());
                 }}
               >
-                <Text style={styles.createButtonText}>Add</Text>
+                <Text style={styles.createButtonText}>
+                  {createFileMutation.isPending ? "Adding..." : "Add"}
+                </Text>
               </Pressable>
             </View>
           ) : null}
@@ -744,32 +967,35 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
             <View>
               {treeRows.map((row) => {
                 const basePad = layout.compact ? 12 : 14;
-                const indent = basePad + row.depth * 14;
+                const indent = basePad + row.depth * TREE_INDENT_PER_LEVEL;
                 if (row.kind === "dir") {
                   return (
                     <Pressable
                       key={`dir:${row.node.path}`}
                       accessibilityRole="button"
-                      style={({ pressed }) => [
+                      accessibilityState={{ expanded: !row.collapsed }}
+                      style={({ hovered, pressed }: HoverableState) => [
                         styles.treeRow,
                         { paddingLeft: indent },
-                        pressed ? { backgroundColor: colors.surface2 } : null,
+                        hovered || pressed ? { backgroundColor: colors.surface2 } : null,
                       ]}
                       onPress={() => toggleDir(row.node.path)}
                     >
-                      <Icon
-                        name={row.collapsed ? "ChevronRight" : "ChevronDown"}
-                        size={12}
-                        color={colors.foregroundMuted}
-                      />
-                      <Icon
-                        name={row.collapsed ? "Folder" : "FolderOpen"}
-                        size={14}
-                        color={colors.foregroundMuted}
-                      />
-                      <Text style={styles.treeLabel} numberOfLines={1}>
-                        {row.node.name}
-                      </Text>
+                      {({ hovered }: HoverableState) => (
+                        <>
+                          <Icon
+                            name={row.collapsed ? "ChevronRight" : "ChevronDown"}
+                            size={14}
+                            color={colors.foregroundMuted}
+                          />
+                          <Text
+                            style={[styles.treeLabel, { opacity: hovered ? 1 : 0.85 }]}
+                            numberOfLines={1}
+                          >
+                            {row.node.name}
+                          </Text>
+                        </>
+                      )}
                     </Pressable>
                   );
                 }
@@ -779,24 +1005,34 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
                   <Pressable
                     key={`file:${file.absPath}`}
                     accessibilityRole="button"
-                    style={({ pressed }) => [
+                    style={({ hovered, pressed }: HoverableState) => [
                       styles.treeRow,
-                      { paddingLeft: indent + 16 },
-                      pressed ? { backgroundColor: colors.surface2 } : null,
+                      { paddingLeft: indent },
+                      hovered || pressed ? { backgroundColor: colors.surface2 } : null,
                     ]}
                     onPress={() => openFileBeside(file.absPath)}
                   >
-                    <Icon
-                      name={fileIconName(row.node.name)}
-                      size={14}
-                      color={colors.foregroundMuted}
-                    />
-                    <Text style={styles.treeLabel} numberOfLines={1}>
-                      {row.node.name}
-                    </Text>
-                    <Text style={styles.treeMeta}>
-                      {file.localOnly ? `local · ${formatBytes(file.size)}` : formatBytes(file.size)}
-                    </Text>
+                    {({ hovered }: HoverableState) => (
+                      <>
+                        <Icon
+                          name={fileIconName(row.node.name)}
+                          size={14}
+                          color={colors.foregroundMuted}
+                        />
+                        <Text
+                          style={[styles.treeLabel, { opacity: hovered ? 1 : 0.85 }]}
+                          numberOfLines={1}
+                        >
+                          {row.node.name}
+                        </Text>
+                        <View style={styles.treeMetaWrap}>
+                          {file.localOnly ? (
+                            <Icon name="Lock" size={11} color={colors.foregroundMuted} />
+                          ) : null}
+                          <Text style={styles.treeMeta}>{formatBytes(file.size)}</Text>
+                        </View>
+                      </>
+                    )}
                   </Pressable>
                 );
               })}
@@ -805,71 +1041,98 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
         </View>
 
         {/* Threads */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Threads ({data.threads.length})</Text>
-          {data.threads.length === 0 ? (
-            <Text style={styles.muted}>No thread checkpoints recorded yet.</Text>
-          ) : (
-            <View style={{ gap: 2 }}>
-              {data.threads.map((thread) => {
-                const statusColor = reachabilityColor(thread.reachability, colors);
-                return (
-                  <Pressable
-                    key={thread.filePath}
-                    accessibilityRole="button"
-                    style={({ pressed }) => [
-                      styles.listRow,
-                      pressed ? { backgroundColor: colors.surface2 } : null,
-                    ]}
-                    onPress={() => openFileBeside(thread.filePath)}
-                  >
-                    <View style={styles.rowMain}>
-                      <Text style={styles.rowTitle} numberOfLines={1}>
-                        t{String(thread.number).padStart(2, "0")} · {thread.title}
-                      </Text>
-                      {thread.summary ? (
-                        <Text style={styles.rowSub} numberOfLines={2}>
-                          {thread.summary}
+        {data.materialized || data.threads.length > 0 ? (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Threads ({data.threads.length})</Text>
+            {data.threads.length === 0 ? (
+              <Text style={styles.muted}>No thread checkpoints recorded yet.</Text>
+            ) : (
+              <View style={{ gap: 2 }}>
+                {data.threads.map((thread) => {
+                  const statusColor = reachabilityColor(thread.reachability, colors);
+                  const canOpenLiveAgent = Boolean(
+                    navigation && thread.reachability === "live" && thread.agentId,
+                  );
+                  return (
+                    <Pressable
+                      key={thread.filePath}
+                      accessibilityRole="button"
+                      style={({ hovered, pressed }: HoverableState) => [
+                        styles.listRow,
+                        hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                      ]}
+                      onPress={() => openFileBeside(thread.filePath)}
+                    >
+                      <View style={styles.rowMain}>
+                        <Text style={styles.rowTitle} numberOfLines={1}>
+                          t{String(thread.number).padStart(2, "0")} · {thread.title}
                         </Text>
-                      ) : null}
-                    </View>
-                    <View style={styles.statusPill}>
-                      <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
-                      <Text style={[styles.statusText, { color: statusColor }]}>
-                        {thread.reachability}
-                      </Text>
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
-          )}
-        </View>
+                        {thread.summary ? (
+                          <Text style={styles.rowSub} numberOfLines={2}>
+                            {thread.summary}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <View style={styles.threadRight}>
+                        <View style={styles.statusPill}>
+                          <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
+                          <Text style={[styles.statusText, { color: statusColor }]}>
+                            {thread.reachability}
+                          </Text>
+                        </View>
+                        {canOpenLiveAgent ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Switch to live thread t${thread.number}`}
+                            style={({ hovered, pressed }: HoverableState) => [
+                              styles.iconButton,
+                              hovered || pressed ? { backgroundColor: colors.surface1 } : null,
+                            ]}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              navigation!.openAgent({ agentId: thread.agentId });
+                            }}
+                          >
+                            <Icon name="MessageSquare" size={12} color={colors.foregroundMuted} />
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+        ) : null}
 
         {/* Other Streams */}
-        {otherStreams.length > 0 ? (
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Project Streams ({otherStreams.length})</Text>
-              <Pressable
-                accessibilityRole="button"
-                style={({ pressed }) => [
-                  styles.ghostButton,
-                  pressed ? { backgroundColor: colors.surface2 } : null,
-                ]}
-                onPress={() => openScreen({ screenId: "streams" })}
-              >
-                <Text style={styles.ghostButtonText}>Browse all</Text>
-              </Pressable>
-            </View>
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>
+              {otherStreams.length > 0 ? `Project Streams (${otherStreams.length})` : "Project Streams"}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              style={({ hovered, pressed }: HoverableState) => [
+                styles.ghostButton,
+                hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+              ]}
+              onPress={() => openScreen({ screenId: "streams" })}
+            >
+              <Text style={styles.ghostButtonText}>Browse all</Text>
+            </Pressable>
+          </View>
+          {otherStreams.length === 0 ? (
+            <Text style={styles.muted}>No other streams in {data.projectName} yet.</Text>
+          ) : (
             <View style={{ gap: 2 }}>
               {otherStreams.slice(0, 6).map((s) => (
                 <Pressable
                   key={s.number}
                   accessibilityRole="button"
-                  style={({ pressed }) => [
+                  style={({ hovered, pressed }: HoverableState) => [
                     styles.listRow,
-                    pressed ? { backgroundColor: colors.surface2 } : null,
+                    hovered || pressed ? { backgroundColor: colors.surface2 } : null,
                   ]}
                   onPress={() =>
                     openScreen({
@@ -891,12 +1154,26 @@ export function StreamPanel({ theme, layout, workspaceId, openScreen }: PluginWo
                       </Text>
                     ) : null}
                   </View>
-                  <Text style={styles.treeMeta}>{s.status}</Text>
+                  <Text style={[styles.treeMeta, { flexShrink: 0 }]}>{s.status}</Text>
                 </Pressable>
               ))}
+              {otherStreams.length > 6 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  style={({ hovered, pressed }: HoverableState) => [
+                    styles.expandToggle,
+                    hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                  ]}
+                  onPress={() => openScreen({ screenId: "streams" })}
+                >
+                  <Text style={styles.expandToggleText}>
+                    View all {otherStreams.length} streams →
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
-          </View>
-        ) : null}
+          )}
+        </View>
       </ScrollView>
     </View>
   );

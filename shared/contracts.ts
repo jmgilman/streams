@@ -158,6 +158,17 @@ export const createScratchFileRpc = defineRpc({
   }),
 });
 
+export const initStreamBriefRpc = defineRpc({
+  name: "streams.init-brief",
+  input: z.object({
+    workspaceId: z.string(),
+  }),
+  output: z.object({
+    briefPath: z.string(),
+    streamNumber: z.number().int().positive(),
+  }),
+});
+
 export const syncWorkspaceStreamRpc = defineRpc({
   name: "streams.sync-workspace",
   input: z.object({ workspaceId: z.string() }),

@@ -9,6 +9,7 @@ import {
   createScratchFileRpc,
   getStreamDetailRpc,
   getWorkspaceStreamRpc,
+  initStreamBriefRpc,
   listProjectsStreamsRpc,
   streamsSettings,
   syncWorkspaceStreamRpc,
@@ -845,12 +846,18 @@ export default function contribute(server: PluginServerContext) {
         streams = streams.filter((s) => s.status !== "archived");
       }
       if (needle) {
-        streams = streams.filter(
-          (s) =>
-            String(s.number).includes(needle) ||
+        const strippedHash = needle.replace(/^#/, "");
+        const strippedZeros = strippedHash.replace(/^0+(?=\d)/, "");
+        streams = streams.filter((s) => {
+          const numStr = String(s.number);
+          const paddedNum = numStr.padStart(3, "0");
+          return (
+            (strippedZeros.length > 0 && numStr.includes(strippedZeros)) ||
+            (strippedHash.length > 0 && paddedNum.includes(strippedHash)) ||
             s.title.toLowerCase().includes(needle) ||
-            s.briefExcerpt.toLowerCase().includes(needle),
-        );
+            s.briefExcerpt.toLowerCase().includes(needle)
+          );
+        });
       }
       if (needle && streams.length === 0 && !identity.displayName.toLowerCase().includes(needle)) {
         continue;
@@ -890,6 +897,27 @@ export default function contribute(server: PluginServerContext) {
     notifyWorkspace(workspaceId);
     scheduleProjectSync(identity, workspaceId, `add scratch/${filename}`);
     return { absPath: res.absPath, streamNumber: res.stream.number };
+  });
+
+  server.handle(initStreamBriefRpc, async ({ workspaceId }, { paseo }) => {
+    await settingsReady;
+    const info = await resolveWorkspaceInfo(paseo, workspaceId);
+    if (!info || !info.projectRoot) {
+      throw new Error(`Workspace ${workspaceId} has no project directory.`);
+    }
+    const identity = await getIdentity(info.projectRoot, info.projectName);
+    const branchName = await getBranchName();
+    const stream = await store.materializeStream({
+      identity,
+      branchName,
+      workspaceId,
+      title: info.title,
+    });
+    const storeDir = store.projectStoreDir(identity.storeSlug);
+    const brief = await store.readBrief(storeDir, stream.number);
+    notifyWorkspace(workspaceId);
+    scheduleProjectSync(identity, workspaceId, `init brief s${stream.number}`);
+    return { briefPath: brief.path, streamNumber: stream.number };
   });
 
   server.handle(syncWorkspaceStreamRpc, async ({ workspaceId }, { paseo }) => {
