@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync, watch, type FSWatcher } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
@@ -17,10 +18,19 @@ import {
   syncWorkspaceStreamRpc,
   watchWorkspaceStreamSub,
 } from "./shared/contracts";
+import {
+  composeWorkspace,
+  composedStatus,
+  decomposeWorkspace,
+  detectProjectLayout,
+  formatComposedPrompt,
+  readManifest,
+} from "./server/compose";
 import { distillAgentThread } from "./server/distill";
 import {
   type ProjectIdentity,
   detectGitLogin,
+  expandHome,
   resolveProjectIdentity,
   sanitizeBranchSegment,
 } from "./server/git";
@@ -487,6 +497,44 @@ export default function contribute(server: PluginServerContext) {
 
   // --- Lifecycle hooks ---
 
+  const removeWorkspaceCreateHook = server.addHook("workspace.create.before", async ({ request }, { paseo }) => {
+    await settingsReady;
+    if (currentSettings.composeProjects.length === 0) return;
+    const source = request.source;
+    const sourcePath = source.kind === "directory" ? source.path : source.cwd;
+    const projList = await paseo.projects.list();
+    const proj = projList.projects.find((p) =>
+      source.projectId
+        ? p.projectId === source.projectId
+        : sourcePath !== undefined && normalizePath(p.projectRootPath) === normalizePath(sourcePath),
+    );
+    if (!proj) return;
+    const root = normalizePath(proj.projectRootPath);
+    if (!currentSettings.composeProjects.some((p) => normalizePath(expandHome(p)) === root)) return;
+
+    const layout = await detectProjectLayout(root);
+    if (source.kind === "directory") {
+      // An explicit directory other than the project root is the caller's choice.
+      if (normalizePath(source.path) !== root) return;
+      // A git root can ask for isolation through a worktree workspace; a plain folder cannot.
+      if (layout.rootIsRepo) return;
+    }
+
+    const projectSlug = sanitizeBranchSegment(proj.projectDisplayName || basename(root)) || "project";
+    const wanted = source.kind === "worktree" ? source.worktreeSlug || source.branchName : undefined;
+    const base = join(expandHome(currentSettings.workspaceRoot), projectSlug);
+    let id = (wanted && sanitizeBranchSegment(wanted)) || randomBytes(3).toString("hex");
+    while (existsSync(join(base, id))) id = `${id}-${randomBytes(2).toString("hex")}`;
+
+    const manifest = await composeWorkspace({ layout, dest: join(base, id), id });
+    console.log(`[streams] composed ${manifest.repos.length} repos into ${manifest.path}`);
+    return {
+      ...request,
+      source: { kind: "directory" as const, path: manifest.path, projectId: proj.projectId },
+      metadata: { ...request.metadata, "streams.composed": true },
+    };
+  });
+
   const removeOpenHook = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     if (request.background || request.purpose !== "interactive" || !request.workspaceId) {
       return;
@@ -498,9 +546,13 @@ export default function contribute(server: PluginServerContext) {
       return;
     }
 
+    const manifest = info.cwd ? await readManifest(info.cwd) : null;
+    const composedPrompt = manifest ? formatComposedPrompt(manifest, await composedStatus(manifest)) : null;
+
     const identity = await getIdentity(info.projectRoot, info.projectName);
     if (!isProjectEnabled(info.projectRoot, identity.repoRoot)) {
-      return;
+      if (!composedPrompt) return;
+      return { ...request, appendSystemPrompt: [...(request.appendSystemPrompt ?? []), composedPrompt] };
     }
 
     const branchName = await getBranchName();
@@ -589,7 +641,11 @@ export default function contribute(server: PluginServerContext) {
         STREAM_WORKSPACE_ID: request.workspaceId,
         ...(stream ? { STREAM_NUMBER: String(stream.number) } : {}),
       },
-      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), prompt],
+      appendSystemPrompt: [
+        ...(request.appendSystemPrompt ?? []),
+        prompt,
+        ...(composedPrompt ? [composedPrompt] : []),
+      ],
       tools: [...request.tools, ...tools],
     };
   });
@@ -793,6 +849,18 @@ export default function contribute(server: PluginServerContext) {
     closeWatchers(workspace.id);
     revisionByWorkspace.delete(workspace.id);
     await settingsReady;
+    const decomposed = await decomposeWorkspace(workspace.cwd).catch((error) => {
+      console.error("[streams] decompose failed:", error);
+      return null;
+    });
+    if (decomposed) {
+      const kept = decomposed.kept.map((k) => `${k.rel} (${k.reason})`).join(", ");
+      console.log(
+        `[streams] decomposed ${workspace.cwd}: removed ${decomposed.removed.length} worktrees` +
+          (kept ? `; kept ${kept}` : "") +
+          (decomposed.rescued.length ? `; rescued ${decomposed.rescued.map((r) => r.rel).join(", ")}` : ""),
+      );
+    }
     const projList = await paseo.projects.list();
     const proj = projList.projects.find((p) => p.projectId === workspace.projectId);
     const projectRoot = proj?.projectRootPath ?? workspace.cwd;
@@ -1010,6 +1078,7 @@ export default function contribute(server: PluginServerContext) {
 
   return () => {
     unsubSettings();
+    removeWorkspaceCreateHook();
     removeOpenHook();
     removeTurnAfterHook();
     removeAgentArchiveHook();

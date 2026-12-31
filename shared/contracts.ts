@@ -14,6 +14,9 @@ export const streamsSettings = defineSettings({
     autoDistill: z.boolean().default(true),
     distillProvider: z.string().default(""),
     maxSyncFileBytes: z.number().int().positive().default(2 * 1024 * 1024),
+    /** Project roots whose new workspaces become isolated multi-repo checkouts. */
+    composeProjects: z.array(z.string()).default([]),
+    workspaceRoot: z.string().default("~/.streams/ws"),
   }),
 });
 
