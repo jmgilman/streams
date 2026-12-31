@@ -143,6 +143,72 @@ export const ProjectStreamsOverviewSchema = z.object({
 });
 export type ProjectStreamsOverview = z.output<typeof ProjectStreamsOverviewSchema>;
 
+export const RepoFileChangeSchema = z.object({
+  path: z.string(),
+  /** Git status letter (A, M, D, …); "?" for an untracked file. */
+  status: z.string(),
+  /** Null for binary and untracked files. */
+  additions: z.number().nullable(),
+  deletions: z.number().nullable(),
+  uncommitted: z.boolean(),
+});
+export type RepoFileChange = z.output<typeof RepoFileChangeSchema>;
+
+export const RepoStateSchema = z.object({
+  /** Path relative to the workspace root; "." is the root repository. */
+  rel: z.string(),
+  dir: z.string(),
+  branch: z.string().nullable(),
+  head: z.string(),
+  pinned: z.boolean(),
+  baseRef: z.string(),
+  upstream: z.string().nullable(),
+  /** Commits not on the upstream branch; null without an upstream. */
+  unpushed: z.number().nullable(),
+  /** Commits since the repository diverged from its base. */
+  ahead: z.number(),
+  uncommitted: z.number(),
+  additions: z.number(),
+  deletions: z.number(),
+  files: z.array(RepoFileChangeSchema),
+  error: z.string().nullable(),
+});
+export type RepoState = z.output<typeof RepoStateSchema>;
+
+export const RepoPullRequestSchema = z.object({
+  number: z.number(),
+  title: z.string(),
+  url: z.string(),
+  state: z.enum(["open", "draft", "merged", "closed"]),
+});
+export type RepoPullRequest = z.output<typeof RepoPullRequestSchema>;
+
+export const getWorkspaceReposRpc = defineRpc({
+  name: "streams.get-workspace-repos",
+  input: z.object({ workspaceId: z.string() }),
+  output: z.object({
+    root: z.string().nullable(),
+    composed: z.boolean(),
+    repos: z.array(RepoStateSchema),
+  }),
+});
+
+export const getWorkspacePullRequestsRpc = defineRpc({
+  name: "streams.get-workspace-pull-requests",
+  input: z.object({ workspaceId: z.string() }),
+  output: z.object({ pullRequests: z.record(z.string(), RepoPullRequestSchema) }),
+});
+
+export const getRepoDiffRpc = defineRpc({
+  name: "streams.get-repo-diff",
+  input: z.object({ workspaceId: z.string(), repo: z.string(), path: z.string().optional() }),
+  output: z.object({
+    dir: z.string(),
+    diff: z.string(),
+    truncated: z.boolean(),
+  }),
+});
+
 export const getWorkspaceStreamRpc = defineRpc({
   name: "streams.get-workspace",
   input: z.object({ workspaceId: z.string() }),

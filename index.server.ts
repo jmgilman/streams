@@ -9,6 +9,9 @@ import {
   type WorkspaceStreamSnapshot,
   createScratchFileRpc,
   getStreamDetailRpc,
+  getRepoDiffRpc,
+  getWorkspacePullRequestsRpc,
+  getWorkspaceReposRpc,
   getWorkspaceStreamRpc,
   initStreamBriefRpc,
   formatStreamOutcome,
@@ -27,6 +30,7 @@ import {
   readManifest,
 } from "./server/compose";
 import { distillAgentThread } from "./server/distill";
+import { repoDiff, resolveRepoTargets, workspacePullRequests, workspaceRepoStates } from "./server/repos";
 import {
   type ProjectIdentity,
   detectGitLogin,
@@ -1043,6 +1047,29 @@ export default function contribute(server: PluginServerContext) {
       notifyWorkspace(wsId);
     }
     return { status: res.status, message: res.message };
+  });
+
+  async function repoTargetsFor(paseo: PaseoApi, workspaceId: string) {
+    const info = await resolveWorkspaceInfo(paseo, workspaceId);
+    return info?.cwd ? resolveRepoTargets(info.cwd) : null;
+  }
+
+  server.handle(getWorkspaceReposRpc, async ({ workspaceId }, { paseo }) => {
+    const targets = await repoTargetsFor(paseo, workspaceId);
+    if (!targets) return { root: null, composed: false, repos: [] };
+    return { root: targets.root, composed: targets.composed, repos: await workspaceRepoStates(targets) };
+  });
+
+  server.handle(getWorkspacePullRequestsRpc, async ({ workspaceId }, { paseo }) => {
+    const targets = await repoTargetsFor(paseo, workspaceId);
+    return { pullRequests: targets ? await workspacePullRequests(targets) : {} };
+  });
+
+  server.handle(getRepoDiffRpc, async ({ workspaceId, repo, path }, { paseo }) => {
+    const targets = await repoTargetsFor(paseo, workspaceId);
+    const target = targets?.repos.find((t) => t.rel === repo);
+    if (!target) throw new Error(`no repository "${repo}" in this workspace`);
+    return { dir: target.dir, ...(await repoDiff(target, path)) };
   });
 
   server.handle(watchWorkspaceStreamSub, async ({ workspaceId }, ctx) => {

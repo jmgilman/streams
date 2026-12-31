@@ -1,5 +1,7 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { z } from "zod";
+import { REPO_DIFF_PANEL_ID, RepoDiffPanel, ReposPanel } from "./client/repos-panel";
 import { StreamsSettingsScreen } from "./client/settings-screen";
 import { StreamPanel } from "./client/stream-panel";
 import { StreamsScreen } from "./client/streams-screen";
@@ -23,6 +25,23 @@ export default function contribute(client: PluginClientContext) {
       locations: ["explorer", "workspace"],
       minWidth: 280,
       Component: StreamPanel,
+    }),
+    client.addWorkspacePanel({
+      id: "repos",
+      title: "Repos",
+      icon: "FolderGit2",
+      locations: ["explorer", "workspace"],
+      minWidth: 280,
+      Component: ReposPanel,
+    }),
+    client.addWorkspacePanel({
+      id: REPO_DIFF_PANEL_ID,
+      title: "Repo Diff",
+      icon: "FileDiff",
+      locations: ["workspace"],
+      params: z.object({ repo: z.string(), path: z.string().optional() }),
+      identity: (params) => params.repo,
+      Component: RepoDiffPanel,
     }),
     client.addScreen({
       id: "streams",
@@ -48,6 +67,16 @@ export default function contribute(client: PluginClientContext) {
       onSelect({ workspaceLayout }) {
         workspaceLayout.explorer.show();
         workspaceLayout.open({ panelId: "stream" }, { placement: { type: "explorer" } });
+      },
+    }),
+    client.addCommandCenterItem({
+      id: "open-repos-panel",
+      title: "Open Repos Panel",
+      icon: "FolderGit2",
+      context: "workspace",
+      onSelect({ workspaceLayout }) {
+        workspaceLayout.explorer.show();
+        workspaceLayout.open({ panelId: "repos" }, { placement: { type: "explorer" } });
       },
     }),
     client.addCommandCenterItem({
