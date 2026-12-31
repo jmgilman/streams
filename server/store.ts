@@ -836,6 +836,9 @@ export class StreamsStore {
     const scratchDir = join(params.storeDir, formatStreamDir(stream.number), "scratch");
     const scratchFiles = await this.listScratchFiles(scratchDir);
     const threads = await this.listThreads(params.storeDir, stream.number, params.liveAgents);
+    const siblingStreams = (await this.listStreamSummaries(params.storeDir)).filter(
+      (s) => s.number !== stream.number,
+    );
     return {
       projectRoot: params.projectRoot,
       projectKey: params.projectKey,
@@ -846,6 +849,7 @@ export class StreamsStore {
       scratchDir,
       scratchFiles,
       threads,
+      siblingStreams,
     };
   }
 

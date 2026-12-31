@@ -9,6 +9,7 @@ type ThemeColors = PluginWorkspacePanelProps["theme"]["colors"];
 
 export interface StreamOutcomeStyle {
   label: string;
+  compactLabel: string;
   color: string;
   icon: "CheckCircle2" | "Ban" | "CornerDownRight" | null;
   muted: boolean;
@@ -23,6 +24,7 @@ export function getStreamOutcomeStyle(
   if (resolution === "completed") {
     return {
       label: "Completed",
+      compactLabel: "Completed",
       color: colors.statusSuccess,
       icon: "CheckCircle2",
       muted: false,
@@ -31,6 +33,7 @@ export function getStreamOutcomeStyle(
   if (resolution === "abandoned") {
     return {
       label: "Abandoned",
+      compactLabel: "Abandoned",
       color: colors.foregroundMuted,
       icon: "Ban",
       muted: true,
@@ -40,6 +43,7 @@ export function getStreamOutcomeStyle(
     const suffix = supersededBy ? ` #${String(supersededBy).padStart(3, "0")}` : "";
     return {
       label: `Superseded${suffix}`,
+      compactLabel: "Superseded",
       color: colors.statusWarning,
       icon: "CornerDownRight",
       muted: true,
@@ -48,6 +52,7 @@ export function getStreamOutcomeStyle(
   if (status === "active") {
     return {
       label: "Active",
+      compactLabel: "Active",
       color: colors.statusSuccess,
       icon: null,
       muted: false,
@@ -55,6 +60,7 @@ export function getStreamOutcomeStyle(
   }
   return {
     label: "Archived",
+    compactLabel: "Archived",
     color: colors.foregroundMuted,
     icon: null,
     muted: true,
@@ -116,6 +122,7 @@ export function ResolutionTriggerPill({
   supersededBy,
   open,
   pending,
+  compact = false,
   colors,
   fontSize,
   onPress,
@@ -125,12 +132,14 @@ export function ResolutionTriggerPill({
   supersededBy?: number | null;
   open: boolean;
   pending: boolean;
+  compact?: boolean;
   colors: ThemeColors;
   fontSize: number;
   onPress: () => void;
 }) {
   const info = getStreamOutcomeStyle(status, resolution, supersededBy, colors);
   const hasResolution = resolution != null;
+  const displayLabel = compact ? info.compactLabel : info.label;
 
   return (
     <Pressable
@@ -143,16 +152,12 @@ export function ResolutionTriggerPill({
         {
           flexDirection: "row",
           alignItems: "center",
-          gap: 4,
+          gap: 5,
           paddingHorizontal: 7,
           paddingVertical: 2,
           borderRadius: 999,
           borderWidth: 1,
-          borderColor: open
-            ? colors.accent
-            : hasResolution
-              ? info.color
-              : colors.border,
+          borderColor: colors.border,
           backgroundColor: hovered || pressed || open ? colors.surface2 : colors.surface0,
           flexShrink: 0,
           opacity: pending ? 0.6 : 1,
@@ -179,7 +184,7 @@ export function ResolutionTriggerPill({
         }}
         numberOfLines={1}
       >
-        {info.label}
+        {displayLabel}
       </Text>
       <Icon
         name={open ? "ChevronUp" : "ChevronDown"}
@@ -218,14 +223,14 @@ export function ResolutionDrawer({
   }) => void;
   onClose: () => void;
 }) {
-  const [supersededMode, setSupersededMode] = useState(resolution === "superseded");
+  const [supersededOpen, setSupersededOpen] = useState(resolution === "superseded");
   const [supersededInput, setSupersededInput] = useState(
     supersededBy ? String(supersededBy) : "",
   );
   const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
-    setSupersededMode(resolution === "superseded");
+    setSupersededOpen(resolution === "superseded");
     setSupersededInput(supersededBy ? String(supersededBy) : "");
     setValidationError(null);
   }, [streamNumber, resolution, supersededBy]);
@@ -269,16 +274,38 @@ export function ResolutionDrawer({
     onSave({ resolution: "superseded", supersededBy: parsed });
   };
 
-  const options: Array<{
-    value: StreamResolution;
-    label: string;
-    icon: "CheckCircle2" | "Ban" | "CornerDownRight";
-    color: string;
-  }> = [
-    { value: "completed", label: "Completed", icon: "CheckCircle2", color: colors.statusSuccess },
-    { value: "abandoned", label: "Abandoned", icon: "Ban", color: colors.foregroundMuted },
-    { value: "superseded", label: "Superseded", icon: "CornerDownRight", color: colors.statusWarning },
-  ];
+  const lifecycleLabel = status === "active" ? "Active" : "Archived";
+  const lifecycleColor = status === "active" ? colors.statusSuccess : colors.foregroundMuted;
+
+  const menuRowBase = {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    justifyContent: "space-between" as const,
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  };
+
+  const rowLeft = {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    gap: 8,
+    flex: 1,
+    minWidth: 0,
+  };
+
+  const rowRight = {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    gap: 6,
+    flexShrink: 0,
+  };
+
+  const checkSlot = (checked: boolean) => (
+    <View style={{ width: 13, alignItems: "center" }}>
+      {checked ? <Icon name="Check" size={12} color={colors.accent} /> : null}
+    </View>
+  );
 
   return (
     <View
@@ -287,119 +314,167 @@ export function ResolutionDrawer({
         backgroundColor: colors.surface0,
         borderColor: colors.border,
         borderWidth: 1,
-        borderRadius: 6,
-        padding: 8,
-        gap: 8,
+        borderRadius: 7,
+        paddingVertical: 4,
+        overflow: "hidden",
       }}
     >
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 6,
+      {/* No outcome (clears resolution, keeps lifecycle status) */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: resolution == null, disabled: pending }}
+        disabled={pending}
+        style={({ hovered, pressed }: HoverableState) => [
+          menuRowBase,
+          hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+        ]}
+        onPress={() => {
+          setSupersededOpen(false);
+          setValidationError(null);
+          if (resolution == null) {
+            onClose();
+          } else {
+            onSave({ resolution: null, supersededBy: null });
+          }
         }}
       >
-        <Text
+        <View style={rowLeft}>
+          <View style={{ width: 13, alignItems: "center" }}>
+            <View
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: lifecycleColor,
+              }}
+            />
+          </View>
+          <Text style={{ color: colors.foreground, fontSize: fsSm, fontWeight: "500" }}>
+            No outcome
+          </Text>
+        </View>
+        <View style={rowRight}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fsXs }}>{lifecycleLabel}</Text>
+          {checkSlot(resolution == null)}
+        </View>
+      </Pressable>
+
+      {/* Completed */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: resolution === "completed", disabled: pending }}
+        disabled={pending}
+        style={({ hovered, pressed }: HoverableState) => [
+          menuRowBase,
+          hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+        ]}
+        onPress={() => {
+          setSupersededOpen(false);
+          setValidationError(null);
+          if (resolution === "completed") {
+            onClose();
+          } else {
+            onSave({ resolution: "completed", supersededBy: null });
+          }
+        }}
+      >
+        <View style={rowLeft}>
+          <Icon name="CheckCircle2" size={13} color={colors.statusSuccess} />
+          <Text style={{ color: colors.foreground, fontSize: fsSm, fontWeight: "500" }}>
+            Completed
+          </Text>
+        </View>
+        <View style={rowRight}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fsXs }}>Work done</Text>
+          {checkSlot(resolution === "completed")}
+        </View>
+      </Pressable>
+
+      {/* Abandoned */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: resolution === "abandoned", disabled: pending }}
+        disabled={pending}
+        style={({ hovered, pressed }: HoverableState) => [
+          menuRowBase,
+          hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+        ]}
+        onPress={() => {
+          setSupersededOpen(false);
+          setValidationError(null);
+          if (resolution === "abandoned") {
+            onClose();
+          } else {
+            onSave({ resolution: "abandoned", supersededBy: null });
+          }
+        }}
+      >
+        <View style={rowLeft}>
+          <Icon name="Ban" size={13} color={colors.foregroundMuted} />
+          <Text style={{ color: colors.foreground, fontSize: fsSm, fontWeight: "500" }}>
+            Abandoned
+          </Text>
+        </View>
+        <View style={rowRight}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fsXs }}>Dropped</Text>
+          {checkSlot(resolution === "abandoned")}
+        </View>
+      </Pressable>
+
+      {/* Superseded (disclosure row) */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{
+          selected: resolution === "superseded",
+          expanded: supersededOpen,
+          disabled: pending,
+        }}
+        disabled={pending}
+        style={({ hovered, pressed }: HoverableState) => [
+          menuRowBase,
+          hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+        ]}
+        onPress={() => {
+          setValidationError(null);
+          setSupersededOpen((v) => !v);
+        }}
+      >
+        <View style={rowLeft}>
+          <Icon name="CornerDownRight" size={13} color={colors.statusWarning} />
+          <Text style={{ color: colors.foreground, fontSize: fsSm, fontWeight: "500" }}>
+            Superseded…
+          </Text>
+        </View>
+        <View style={rowRight}>
+          {resolution === "superseded" && supersededBy ? (
+            <Text style={{ color: colors.statusWarning, fontSize: fsXs }}>
+              #{String(supersededBy).padStart(3, "0")}
+            </Text>
+          ) : null}
+          <View style={{ width: 13, alignItems: "center" }}>
+            <Icon
+              name={supersededOpen ? "ChevronDown" : "ChevronRight"}
+              size={12}
+              color={
+                resolution === "superseded" ? colors.statusWarning : colors.foregroundMuted
+              }
+            />
+          </View>
+        </View>
+      </Pressable>
+
+      {supersededOpen ? (
+        <View
           style={{
-            color: colors.foregroundMuted,
-            fontSize: fsXs,
-            fontWeight: "600",
-            textTransform: "uppercase",
-            letterSpacing: 0.5,
+            borderTopWidth: 1,
+            borderTopColor: colors.border,
+            marginTop: 4,
+            paddingTop: 8,
+            paddingBottom: 4,
+            paddingHorizontal: 10,
+            gap: 6,
           }}
         >
-          Outcome · {status}
-        </Text>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          {resolution != null ? (
-            <Pressable
-              accessibilityRole="button"
-              disabled={pending}
-              style={({ hovered, pressed }: HoverableState) => [
-                {
-                  paddingHorizontal: 5,
-                  paddingVertical: 2,
-                  borderRadius: 4,
-                },
-                hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-              ]}
-              onPress={() => onSave({ resolution: null, supersededBy: null })}
-            >
-              <Text style={{ color: colors.foregroundMuted, fontSize: fsXs }}>Clear</Text>
-            </Pressable>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close outcome picker"
-            style={({ hovered, pressed }: HoverableState) => [
-              { padding: 2, borderRadius: 4 },
-              hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-            ]}
-            onPress={onClose}
-          >
-            <Icon name="X" size={12} color={colors.foregroundMuted} />
-          </Pressable>
-        </View>
-      </View>
-
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {options.map((opt) => {
-          const active =
-            opt.value === "superseded"
-              ? supersededMode || resolution === "superseded"
-              : resolution === opt.value && !supersededMode;
-          return (
-            <Pressable
-              key={opt.value}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active, disabled: pending }}
-              disabled={pending}
-              style={({ hovered, pressed }: HoverableState) => [
-                {
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 5,
-                  paddingHorizontal: 8,
-                  paddingVertical: 5,
-                  borderRadius: 5,
-                  borderWidth: 1,
-                  borderColor: active ? opt.color : colors.border,
-                  backgroundColor:
-                    hovered || pressed || active ? colors.surface2 : colors.surface1,
-                },
-              ]}
-              onPress={() => {
-                setValidationError(null);
-                if (opt.value === "superseded") {
-                  setSupersededMode(true);
-                  return;
-                }
-                setSupersededMode(false);
-                if (resolution === opt.value) {
-                  onSave({ resolution: null, supersededBy: null });
-                } else {
-                  onSave({ resolution: opt.value, supersededBy: null });
-                }
-              }}
-            >
-              <Icon name={opt.icon} size={12} color={opt.color} />
-              <Text
-                style={{
-                  color: active ? opt.color : colors.foreground,
-                  fontSize: fsSm,
-                  fontWeight: active ? "600" : "500",
-                }}
-              >
-                {opt.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      {supersededMode ? (
-        <View style={{ gap: 6 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <TextInput
               style={{
@@ -413,7 +488,7 @@ export function ResolutionDrawer({
                 color: colors.foreground,
                 fontSize: fsSm,
               }}
-              placeholder="Replaced by stream # (optional)"
+              placeholder="# stream (optional)"
               placeholderTextColor={colors.foregroundMuted}
               value={supersededInput}
               onChangeText={(text) => {
@@ -459,7 +534,7 @@ export function ResolutionDrawer({
 
           {candidates.length > 0 ? (
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: fsXs }}>Quick pick:</Text>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fsXs }}>Quick:</Text>
               {candidates.map((s) => (
                 <Pressable
                   key={s.number}

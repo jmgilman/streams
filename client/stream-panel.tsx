@@ -776,6 +776,7 @@ export function StreamPanel({
               supersededBy={data.stream.supersededBy}
               open={resolutionOpen}
               pending={resolutionMutation.isPending}
+              compact
               colors={colors}
               fontSize={fsXs}
               onPress={() => setResolutionOpen((v) => !v)}

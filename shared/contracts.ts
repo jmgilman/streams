@@ -124,6 +124,7 @@ export const StreamDetailSchema = z.object({
   scratchDir: z.string(),
   scratchFiles: z.array(ScratchFileSchema),
   threads: z.array(ThreadEntrySchema),
+  siblingStreams: z.array(StreamSummarySchema).optional(),
 });
 export type StreamDetail = z.output<typeof StreamDetailSchema>;
 
