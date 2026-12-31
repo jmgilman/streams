@@ -44,14 +44,31 @@ checkout, and an isolated workspace is a private copy of the *whole set of repos
 - omp: AGENTS.md discovery walks up from cwd; `commit.draft(repo=...)` targets a child repo;
   task isolation needs cwd inside a git repo.
 
+## Per-repo status (2026-12-30, second pass)
+
+Paseo's `paseo/changes`, `paseo/diff` and `paseo/pull-request` panels take no directory, so they
+cannot be aimed at a sub-repo. Streams ships its own:
+
+- `repos` workspace panel (Explorer tab or main tab): changed repos first, each with branch,
+  commits since base, uncommitted count, +/- lines, PR badge; expand for files; unchanged repos
+  collapsed. Polls every 5 s (25 dntls repos: 200-360 ms per poll).
+- `repo-diff` tab, one per repo (`params: {repo, path?}`): unified diff incl. untracked files,
+  collapsible files, open-file and open-at-line into `paseo/file`. Re-reads when the repo's
+  status changes.
+- Base: composed workspace = merge-base with the recorded start ref (start sha when no remote);
+  any other multi-repo directory = the branch's upstream, so it shows what is not on the remote.
+- PRs: `gh pr view` per repo on a pushed non-default branch, cached 60 s.
+- Code: `server/repos.ts`, `shared/diff.ts`, `client/repos-panel.tsx`.
+- Checked in the real app UI through `scratch/ui-test-rig.sh` (isolated daemon + web bundle).
+
 ## Not done yet
 
-- Per-repo branch / dirty / PR status in the Stream panel (native Changes/PR panels see only the
-  root repo, or nothing for a plain folder).
+- Repos panel: commit/push/open-PR actions, sidebar badge, side-by-side diff, syntax colours.
 - Store remote for a plain-folder project (identity falls back to a local-only store).
 - Settings UI for `composeProjects`; restoring an archived composed workspace.
 - Per-repo start branch override (`buzz@dntls`, `electrum-ltc@dntls` use a non-default branch).
 - Ignored per-repo files (.env) and per-repo setup are not carried into worktrees.
 - Cloning missing repos on a fresh machine from `project.json` `repos` (replaces sync.sh).
+- Old `<repo>/.wt/` worktrees are not listed as repos (linked worktrees inside a repo are skipped).
 - dntls/wormhole root AGENTS.md still mandates the old `.session.md` / `wt` protocol, which
   contradicts the composed-workspace instructions.
