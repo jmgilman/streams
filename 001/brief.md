@@ -1,9 +1,10 @@
 # Streams Plugin MVP
 Goal: Build and dogfood the Streams Paseo plugin (workspace=stream, tab=thread, orphan git branch persistence).
 
-Status: MVP live on `mvp` (10 commits ahead of `origin/mvp`, unpushed). Store branch `streams/jmgilman` syncs to GitHub. Latest work:
+Status: MVP live on `mvp` (11 commits ahead of `origin/mvp`, unpushed). Store branch `streams/jmgilman` syncs to GitHub. Latest work:
 - Stream resolution tagging + vertical-menu picker (8bc3f3d); awaiting Josh's feel-check.
 - Multi-repo: composed workspaces (4090358, off by default) and a Repos panel with per-repo diff tabs (c1e38ef, always on). See `scratch/MULTI_REPO.md`.
+- Independent UI review of the Repos panel applied (bd0041e). Review: `scratch/REPOS_UI_REVIEW.md`.
 
 Decisions:
 - Standalone single-branch orphan clone under `~/.streams/projects/<slug>/`
