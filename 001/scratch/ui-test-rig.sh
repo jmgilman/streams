@@ -8,7 +8,7 @@ set -euo pipefail
 
 RIG=${RIG:-/tmp/streams-rig}
 PLUGIN=${PLUGIN:-$HOME/code/streams}
-COMPOSE_PROJECT=${COMPOSE_PROJECT:-}   # absolute project root to compose, optional
+COMPOSE_PROJECT=${COMPOSE_PROJECT:-}   # absolute project root to compose and enable Streams for, optional
 
 mkdir -p "$RIG/paseo-home/plugin-settings/streams"
 cat > "$RIG/paseo-home/config.json" <<EOF
@@ -25,7 +25,7 @@ cat > "$RIG/paseo-home/config.json" <<EOF
 }
 EOF
 cat > "$RIG/paseo-home/plugin-settings/streams/streams.json" <<EOF
-{"version":1,"values":{"storeRoot":"$RIG/store","scopeMode":"allowlist","allowedProjects":[],"branchPrefix":"streams","autoSync":false,"maxSyncFileBytes":2097152,"composeProjects":[${COMPOSE_PROJECT:+\"$COMPOSE_PROJECT\"}],"workspaceRoot":"$RIG/ws"}}
+{"version":1,"values":{"storeRoot":"$RIG/store","scopeMode":"allowlist","allowedProjects":[${COMPOSE_PROJECT:+\"$COMPOSE_PROJECT\"}],"branchPrefix":"streams","autoSync":false,"maxSyncFileBytes":2097152,"composeProjects":[${COMPOSE_PROJECT:+\"$COMPOSE_PROJECT\"}],"workspaceRoot":"$RIG/ws"}}
 EOF
 
 (cd /Applications/Paseo.app/Contents/Resources/app-dist && python3 -m http.server 8791 --bind 127.0.0.1) &
