@@ -1,0 +1,804 @@
+From 89e6f019a9f9a38457734251c5256dfee5c7e971 Mon Sep 17 00:00:00 2001
+From: Joshua Gilman <joshuagilman@gmail.com>
+Date: Wed, 30 Dec 2026 22:42:06 -0800
+Subject: [PATCH] feat(app): git panels take a workspace-relative root folder
+
+Changes, diff, commit-diff and pull-request tabs accept an optional root,
+the folder of a checkout inside the workspace, and read that checkout
+instead of the workspace directory. Plugins pass it as the root param of
+paseo/changes, paseo/diff, paseo/commit-diff and paseo/pull-request.
+---
+ packages/app/src/git/diff-pane.tsx            | 32 +++++++++---
+ .../app/src/panels/diff-panel-content.tsx     | 22 +++++---
+ packages/app/src/panels/diff-panel.tsx        | 19 ++++++-
+ packages/app/src/panels/panel-manifest.ts     | 52 +++++++++++--------
+ .../app/src/panels/pull-request-panel.tsx     |  4 +-
+ .../src/panels/pull-request/descriptor.tsx    | 12 +++--
+ packages/app/src/panels/tab-title.ts          | 16 +++---
+ .../workspace/workspace-tab-presentation.tsx  |  7 ++-
+ .../src/stores/workspace-layout-storage.ts    |  7 +--
+ packages/app/src/workspace-tabs/identity.ts   | 41 ++++++++++-----
+ packages/app/src/workspace-tabs/model.ts      |  8 +--
+ .../app/src/workspace-tabs/open-beside.ts     |  5 +-
+ .../workspace-tabs/open-supporting-view.ts    | 10 ++--
+ packages/app/src/workspace-tabs/root.ts       | 43 +++++++++++++++
+ 14 files changed, 207 insertions(+), 71 deletions(-)
+ create mode 100644 packages/app/src/workspace-tabs/root.ts
+
+diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane.tsx
+index f5794590a..cfccfd1ea 100644
+--- a/packages/app/src/git/diff-pane.tsx
++++ b/packages/app/src/git/diff-pane.tsx
+@@ -60,6 +60,7 @@ import type { CheckoutStatusPayload } from "@/git/use-status-query";
+ import { DiffTooLargeState } from "@/git/diff-too-large-state";
+ import { useWorkspaceFileActions } from "@/workspace/file-actions";
+ import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
++import { tabRootPath } from "@/workspace-tabs/root";
+ import type { WorkspaceRef } from "@/workspace/ref";
+ import {
+   useRetainedPanelActive,
+@@ -145,6 +146,8 @@ interface ChangesSurfaceProps {
+   workspace: WorkspaceRef;
+   tabId: string;
+   cwd: string;
++  /** Workspace-relative folder of `cwd` when it is a checkout inside the workspace. */
++  root?: string;
+   presentation?: ChangesPresentation;
+   focusPath?: string;
+   focusRequestId?: number;
+@@ -576,12 +579,14 @@ function useDiffTabNavigation({
+   serverId,
+   workspaceId,
+   cwd,
++  root,
+   isMobile,
+   pullRequestOpenLocation,
+ }: {
+   serverId: string;
+   workspaceId?: string | null;
+   cwd: string;
++  root?: string;
+   isMobile: boolean;
+   pullRequestOpenLocation: PullRequestOpenLocation;
+ }) {
+@@ -599,15 +604,19 @@ function useDiffTabNavigation({
+     if (!persistenceKey || isMobile) {
+       return;
+     }
+-    openWorkspaceTab(persistenceKey, { kind: "working_diff" }, FOCUSED_PANE_PLACEMENT);
+-  }, [isMobile, openWorkspaceTab, persistenceKey]);
++    openWorkspaceTab(persistenceKey, { kind: "working_diff", root }, FOCUSED_PANE_PLACEMENT);
++  }, [isMobile, openWorkspaceTab, persistenceKey, root]);
+   const openCommit = useCallback(
+     (sha: string) => {
+       if (persistenceKey) {
+-        openWorkspaceTab(persistenceKey, { kind: "commit_diff", sha }, FOCUSED_PANE_PLACEMENT);
++        openWorkspaceTab(
++          persistenceKey,
++          { kind: "commit_diff", sha, root },
++          FOCUSED_PANE_PLACEMENT,
++        );
+       }
+     },
+-    [openWorkspaceTab, persistenceKey],
++    [openWorkspaceTab, persistenceKey, root],
+   );
+   const openPullRequest = useCallback(() => {
+     if (!persistenceKey) return;
+@@ -615,8 +624,9 @@ function useDiffTabNavigation({
+       isCompact: isMobile,
+       workspaceKey: persistenceKey,
+       destination: pullRequestOpenLocation,
++      root,
+     });
+-  }, [isMobile, persistenceKey, pullRequestOpenLocation]);
++  }, [isMobile, persistenceKey, pullRequestOpenLocation, root]);
+   return {
+     openDiff,
+     openCommit,
+@@ -674,6 +684,7 @@ function useDiffDocumentFocusState(input: {
+ function useChangesWorkingMode({
+   workspace,
+   cwd,
++  root,
+   status,
+   diffMode,
+   reviewActions,
+@@ -685,6 +696,7 @@ function useChangesWorkingMode({
+ }: {
+   workspace: WorkspaceRef;
+   cwd: string;
++  root?: string;
+   status: CheckoutStatusPayload | null;
+   diffMode: "uncommitted" | "base" | "all";
+   reviewActions: ReturnType<typeof useWorkingDiff>["reviewActions"];
+@@ -712,8 +724,11 @@ function useChangesWorkingMode({
+   });
+   const resolveFileTargetPath = useCallback(
+     (path: string) =>
+-      resolveWorktreeDiffFilePaths({ diffPath: path, ...worktreeScope }).workspaceTarget,
+-    [worktreeScope],
++      tabRootPath(
++        root,
++        resolveWorktreeDiffFilePaths({ diffPath: path, ...worktreeScope }).workspaceTarget,
++      ),
++    [root, worktreeScope],
+   );
+   const handleOpenFile = useCallback(
+     (path: string) => onOpenFile?.(resolveFileTargetPath(path)),
+@@ -800,6 +815,7 @@ export function ChangesSurface({
+   workspace,
+   tabId,
+   cwd,
++  root,
+   presentation = "combined",
+   focusPath,
+   focusRequestId,
+@@ -864,6 +880,7 @@ export function ChangesSurface({
+     serverId,
+     workspaceId,
+     cwd,
++    root,
+     isMobile,
+     pullRequestOpenLocation: appSettings.pullRequestOpenLocation,
+   });
+@@ -977,6 +994,7 @@ export function ChangesSurface({
+   const workingMode = useChangesWorkingMode({
+     workspace,
+     cwd,
++    root,
+     status,
+     diffMode,
+     reviewActions,
+diff --git a/packages/app/src/panels/diff-panel-content.tsx b/packages/app/src/panels/diff-panel-content.tsx
+index 2eaa4c6fb..2b5be861b 100644
+--- a/packages/app/src/panels/diff-panel-content.tsx
++++ b/packages/app/src/panels/diff-panel-content.tsx
+@@ -20,6 +20,7 @@ import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
+ import { defaultChangesState, changesStateSchema } from "@/panels/changes/state";
+ import { usePanelState } from "@/panels/use-panel-state";
+ import { RenderProfile } from "@/utils/render-profiler";
++import { resolveTabRootDirectory } from "@/workspace-tabs/root";
+ 
+ function useDiffPanelPreferences() {
+   const { settings } = useAppSettings();
+@@ -80,13 +81,15 @@ export function ChangesPanel() {
+   const { serverId, workspaceId } = workspace;
+   const [changesState, setChangesState] = usePanelState(changesStateSchema, defaultChangesState);
+   const { preferences } = useChangesPreferences();
+-  const cwd = useWorkspaceDirectory(serverId, workspaceId);
++  const workspaceDirectory = useWorkspaceDirectory(serverId, workspaceId);
+   const { addFile, canAddToChat } = useAddFileToChat(workspace);
+   invariant(
+     target.kind === "working_diff" || target.kind === "changes_tree",
+     "ChangesPanel requires working_diff or changes_tree target",
+   );
+   const isTree = target.kind === "changes_tree";
++  const root = target.root;
++  const cwd = resolveTabRootDirectory(workspaceDirectory, root);
+   const isCompact = useIsCompactFormFactor();
+ 
+   const handleOpenFile = useCallback(
+@@ -97,15 +100,20 @@ export function ChangesPanel() {
+   const handleSelectDiffFile = useCallback(
+     (path: string) =>
+       openPreferredTarget(
+-        { kind: "working_diff", focusPath: path, focusRequestId: Date.now() },
++        { kind: "working_diff", root, focusPath: path, focusRequestId: Date.now() },
+         "diffs",
+       ),
+-    [openPreferredTarget],
++    [openPreferredTarget, root],
+   );
+   const handleOpenDiffToSide = useCallback(
+     (path: string) =>
+-      openTargetToSide?.({ kind: "working_diff", focusPath: path, focusRequestId: Date.now() }),
+-    [openTargetToSide],
++      openTargetToSide?.({
++        kind: "working_diff",
++        root,
++        focusPath: path,
++        focusRequestId: Date.now(),
++      }),
++    [openTargetToSide, root],
+   );
+ 
+   if (!cwd) {
+@@ -128,6 +136,7 @@ export function ChangesPanel() {
+           workspace={workspace}
+           tabId={tabId}
+           cwd={cwd}
++          root={root}
+           presentation={presentation}
+           focusPath={target.kind === "working_diff" ? target.focusPath : undefined}
+           focusRequestId={target.kind === "working_diff" ? target.focusRequestId : undefined}
+@@ -149,9 +158,10 @@ export function CommitDiffPanel() {
+   const target = usePaneTarget();
+   const { serverId, workspaceId } = workspace;
+   const diffMounted = useRetainedPanelContentMounted();
+-  const cwd = useWorkspaceDirectory(serverId, workspaceId);
++  const workspaceDirectory = useWorkspaceDirectory(serverId, workspaceId);
+   const panelPreferences = useDiffPanelPreferences();
+   invariant(target.kind === "commit_diff", "CommitDiffPanel requires commit_diff target");
++  const cwd = resolveTabRootDirectory(workspaceDirectory, target.root);
+   const diffScrollStateRef = useDiffScrollStateRef({
+     tabId,
+     diffKey: `${serverId}:${cwd ?? ""}:${target.sha}`,
+diff --git a/packages/app/src/panels/diff-panel.tsx b/packages/app/src/panels/diff-panel.tsx
+index aee4d6f6f..3c07d8007 100644
+--- a/packages/app/src/panels/diff-panel.tsx
++++ b/packages/app/src/panels/diff-panel.tsx
+@@ -7,6 +7,7 @@ import { PanelLoading } from "@/panels/panel-loading";
+ import { definePanel, type PanelDescriptor, type PanelPresentation } from "@/panels/panel-registry";
+ import { commitDiffTabLabel } from "@/panels/tab-labels";
+ import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
++import { tabRootLabel } from "@/workspace-tabs/root";
+ 
+ const ThemedFileDiff = withUnistyles(FileDiff);
+ const ThemedGitCommitHorizontal = withUnistyles(GitCommitHorizontal);
+@@ -42,7 +43,7 @@ function useCommitDiffPanelDescriptor(
+ ): PanelDescriptor {
+   const { t } = useTranslation();
+   return {
+-    label: commitDiffTabLabel(target.sha),
++    label: tabRootLabel(target.root, commitDiffTabLabel(target.sha)),
+     subtitle: t("panels.diff.commitSubtitle"),
+     tooltip: target.sha,
+     titleState: "ready",
+@@ -51,14 +52,30 @@ function useCommitDiffPanelDescriptor(
+   };
+ }
+ 
++function createChangesDescriptorHook(presentation: PanelPresentation) {
++  return function useChangesPanelDescriptor(target: { root?: string }): PanelDescriptor {
++    const { t } = useTranslation();
++    return {
++      label: tabRootLabel(target.root, presentation.label(t)),
++      subtitle: presentation.subtitle(t),
++      tooltip: target.root ?? presentation.tooltip(t),
++      titleState: "ready",
++      icon: presentation.icon,
++      statusBucket: null,
++    };
++  };
++}
++
+ export const workingDiffPanelRegistration = definePanel("working_diff", {
+   component: ChangesPanel,
+   presentation: workingDiffPresentation,
++  useDescriptor: createChangesDescriptorHook(workingDiffPresentation),
+ });
+ 
+ export const changesTreePanelRegistration = definePanel("changes_tree", {
+   component: ChangesPanel,
+   presentation: changesTreePresentation,
++  useDescriptor: createChangesDescriptorHook(changesTreePresentation),
+ });
+ 
+ export const commitDiffPanelRegistration = definePanel("commit_diff", {
+diff --git a/packages/app/src/panels/panel-manifest.ts b/packages/app/src/panels/panel-manifest.ts
+index 0a9baeff2..f73e5b68c 100644
+--- a/packages/app/src/panels/panel-manifest.ts
++++ b/packages/app/src/panels/panel-manifest.ts
+@@ -3,6 +3,7 @@ import { z } from "zod";
+ import { isAbsolutePath } from "@/utils/path";
+ import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
+ import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
++import { normalizeTabRoot, tabRootKey } from "@/workspace-tabs/root";
+ 
+ /** Where a tab renders: a split pane, the Explorer dock, or the compact workspace sheet. */
+ export type PaneHost = "main" | "explorer" | "sheet";
+@@ -87,7 +88,16 @@ function publicPanel<K extends WorkspaceTabTarget["kind"], Params>(input: {
+   };
+ }
+ 
+-const noParams = z.strictObject({});
++const rootParam = z
++  .string()
++  .refine((root) => normalizeTabRoot(root) !== undefined)
++  .optional();
++
++/** Git panels take the workspace-relative folder of the checkout to show. */
++const rootParams = z.strictObject({ root: rootParam });
++
++const rootToParams = ({ root }: { root?: string }): PluginPanelTargetParams =>
++  root ? { root } : {};
+ 
+ const lineNumber = z.number().int().positive();
+ 
+@@ -199,12 +209,12 @@ const manifests = {
+     singleton: true,
+     oneTabPerInstance: true,
+     compactSheet: null,
+-    resourceKey: () => "changes_tree",
+-    public: publicPanel<"changes_tree", Record<string, never>>({
++    resourceKey: (target) => tabRootKey("changes_tree", target.root),
++    public: publicPanel<"changes_tree", { root?: string }>({
+       publicId: "paseo/changes",
+-      params: noParams,
+-      toRequest: () => ({ target: { kind: "changes_tree" } }),
+-      toParams: () => ({}),
++      params: rootParams,
++      toRequest: ({ root }) => ({ target: { kind: "changes_tree", root } }),
++      toParams: rootToParams,
+     }),
+   },
+   files: {
+@@ -230,12 +240,12 @@ const manifests = {
+     singleton: false,
+     oneTabPerInstance: false,
+     compactSheet: null,
+-    resourceKey: () => "pull_request",
+-    public: publicPanel<"pull_request", Record<string, never>>({
++    resourceKey: (target) => tabRootKey("pull_request", target.root),
++    public: publicPanel<"pull_request", { root?: string }>({
+       publicId: "paseo/pull-request",
+-      params: noParams,
+-      toRequest: () => ({ target: { kind: "pull_request" } }),
+-      toParams: () => ({}),
++      params: rootParams,
++      toRequest: ({ root }) => ({ target: { kind: "pull_request", root } }),
++      toParams: rootToParams,
+     }),
+   },
+   file: {
+@@ -264,12 +274,12 @@ const manifests = {
+     singleton: false,
+     oneTabPerInstance: false,
+     compactSheet: null,
+-    resourceKey: () => "working_diff",
+-    public: publicPanel<"working_diff", Record<string, never>>({
++    resourceKey: (target) => tabRootKey("working_diff", target.root),
++    public: publicPanel<"working_diff", { root?: string }>({
+       publicId: "paseo/diff",
+-      params: noParams,
+-      toRequest: () => ({ target: { kind: "working_diff" } }),
+-      toParams: () => ({}),
++      params: rootParams,
++      toRequest: ({ root }) => ({ target: { kind: "working_diff", root } }),
++      toParams: rootToParams,
+     }),
+   },
+   plugin: {
+@@ -308,12 +318,12 @@ const manifests = {
+     singleton: false,
+     oneTabPerInstance: false,
+     compactSheet: null,
+-    resourceKey: (target) => target.sha,
+-    public: publicPanel<"commit_diff", { sha: string }>({
++    resourceKey: (target) => tabRootKey(target.sha, target.root),
++    public: publicPanel<"commit_diff", { sha: string; root?: string }>({
+       publicId: "paseo/commit-diff",
+-      params: z.strictObject({ sha: z.string() }),
+-      toRequest: ({ sha }) => ({ target: { kind: "commit_diff", sha } }),
+-      toParams: ({ sha }) => ({ sha }),
++      params: z.strictObject({ sha: z.string(), root: rootParam }),
++      toRequest: ({ sha, root }) => ({ target: { kind: "commit_diff", sha, root } }),
++      toParams: ({ sha, root }) => ({ sha, ...(root ? { root } : {}) }),
+     }),
+   },
+ } satisfies PanelManifestByKind;
+diff --git a/packages/app/src/panels/pull-request-panel.tsx b/packages/app/src/panels/pull-request-panel.tsx
+index 48e2ccd89..944ef5458 100644
+--- a/packages/app/src/panels/pull-request-panel.tsx
++++ b/packages/app/src/panels/pull-request-panel.tsx
+@@ -11,6 +11,7 @@ import { PanelLoading } from "@/panels/panel-loading";
+ import { usePaneContext, usePaneTarget } from "@/panels/pane-context";
+ import { definePanel } from "@/panels/panel-registry";
+ import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
++import { resolveTabRootDirectory } from "@/workspace-tabs/root";
+ 
+ // PullRequestContent pulls in the PR pane UI, so load it on first render rather than
+ // shipping it in the entry bundle.
+@@ -31,8 +32,9 @@ function PullRequestPanel() {
+   const { workspace } = usePaneContext();
+   const target = usePaneTarget();
+   const { serverId, workspaceId } = workspace;
+-  const cwd = useWorkspaceDirectory(serverId, workspaceId) ?? "";
++  const workspaceDirectory = useWorkspaceDirectory(serverId, workspaceId);
+   invariant(target.kind === "pull_request", "PullRequestPanel requires pull_request target");
++  const cwd = resolveTabRootDirectory(workspaceDirectory, target.root) ?? "";
+   const prPane = useRetainedPullRequestData({ serverId, cwd }, "content");
+   if (!cwd) {
+     return (
+diff --git a/packages/app/src/panels/pull-request/descriptor.tsx b/packages/app/src/panels/pull-request/descriptor.tsx
+index 2d11bb981..72253918a 100644
+--- a/packages/app/src/panels/pull-request/descriptor.tsx
++++ b/packages/app/src/panels/pull-request/descriptor.tsx
+@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
+ import { formatPrTabLabel } from "@/git/pull-request-panel/tab-label";
+ import type { PanelPresentation } from "@/panels/panel-registry";
+ import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
++import { resolveTabRootDirectory, tabRootLabel } from "@/workspace-tabs/root";
+ import { useRetainedPullRequestData } from "./data";
+ const ThemedGitPullRequest = withUnistyles(GitPullRequest);
+ export const pullRequestPanelPresentation = {
+@@ -13,11 +14,12 @@ export const pullRequestPanelPresentation = {
+   icon: ThemedGitPullRequest,
+ } satisfies PanelPresentation;
+ export function usePullRequestPanelDescriptor(
+-  _target: { kind: "pull_request" },
++  target: { kind: "pull_request"; root?: string },
+   context: { serverId: string; workspaceId: string },
+ ) {
+   const { t } = useTranslation();
+-  const cwd = useWorkspaceDirectory(context.serverId, context.workspaceId) ?? "";
++  const workspaceDirectory = useWorkspaceDirectory(context.serverId, context.workspaceId);
++  const cwd = resolveTabRootDirectory(workspaceDirectory, target.root) ?? "";
+   const prPane = useRetainedPullRequestData(
+     {
+       serverId: context.serverId,
+@@ -25,10 +27,12 @@ export function usePullRequestPanelDescriptor(
+     },
+     "rail",
+   );
+-  const label =
++  const label = tabRootLabel(
++    target.root,
+     prPane.prNumber === null
+       ? pullRequestPanelPresentation.label(t)
+-      : formatPrTabLabel(prPane.prNumber);
++      : formatPrTabLabel(prPane.prNumber),
++  );
+   return {
+     label,
+     subtitle: pullRequestPanelPresentation.subtitle(t),
+diff --git a/packages/app/src/panels/tab-title.ts b/packages/app/src/panels/tab-title.ts
+index c19c5b0c9..f0b64624c 100644
+--- a/packages/app/src/panels/tab-title.ts
++++ b/packages/app/src/panels/tab-title.ts
+@@ -24,6 +24,7 @@ import { useSessionStore } from "@/stores/session-store";
+ import { selectWorkspaceDirectory } from "@/stores/session-store-hooks/selectors";
+ import { providerSubagentKey, useProviderSubagentStore } from "@/subagents/provider-store";
+ import type { PluginWorkspaceTabTarget, WorkspaceTabTarget } from "@/workspace-tabs/model";
++import { resolveTabRootDirectory, tabRootLabel } from "@/workspace-tabs/root";
+ 
+ interface TabTitleInput {
+   serverId: string;
+@@ -60,21 +61,21 @@ export function readTabTitle({ serverId, workspaceId, target }: TabTitleInput):
+       });
+     }
+     case "changes_tree":
+-      return i18n.t("panels.diff.changesLabel");
++      return tabRootLabel(target.root, i18n.t("panels.diff.changesLabel"));
+     case "files":
+       return i18n.t("panels.files.label");
+     case "pull_request":
+-      return readPullRequestTitle(serverId, workspaceId);
++      return tabRootLabel(target.root, readPullRequestTitle(serverId, workspaceId, target.root));
+     case "file":
+       return fileTabLabel(target.path);
+     case "working_diff":
+-      return i18n.t("panels.diff.diffLabel");
++      return tabRootLabel(target.root, i18n.t("panels.diff.diffLabel"));
+     case "plugin":
+       return readPluginPanelTitle(serverId, target);
+     case "setup":
+       return i18n.t("workspace.setup.descriptor.label");
+     case "commit_diff":
+-      return commitDiffTabLabel(target.sha);
++      return tabRootLabel(target.root, commitDiffTabLabel(target.sha));
+   }
+ }
+ 
+@@ -124,8 +125,11 @@ function readTerminalTitle(serverId: string, workspaceId: string, terminalId: st
+   );
+ }
+ 
+-function readPullRequestTitle(serverId: string, workspaceId: string): string {
+-  const directory = selectWorkspaceDirectory(useSessionStore.getState(), serverId, workspaceId);
++function readPullRequestTitle(serverId: string, workspaceId: string, root?: string): string {
++  const directory = resolveTabRootDirectory(
++    selectWorkspaceDirectory(useSessionStore.getState(), serverId, workspaceId),
++    root,
++  );
+   const payload = queryClient.getQueryData<CheckoutPrStatusPayload>(
+     checkoutPrStatusQueryKey(serverId, directory ?? ""),
+   );
+diff --git a/packages/app/src/screens/workspace/workspace-tab-presentation.tsx b/packages/app/src/screens/workspace/workspace-tab-presentation.tsx
+index 7e6c11b88..0011de39f 100644
+--- a/packages/app/src/screens/workspace/workspace-tab-presentation.tsx
++++ b/packages/app/src/screens/workspace/workspace-tab-presentation.tsx
+@@ -80,6 +80,9 @@ function WorkspaceTabPresentationResolverInner({
+     (state) => draftKey !== null && hasUnsavedDraft(state, draftKey),
+   );
+   const modified = attributes.modified || draftModified;
++  // Changes is pinned in the Explorer, but one opened for a checkout inside the workspace is not.
++  const showCloseButton =
++    registration.showCloseButton || (tab.target.kind === "changes_tree" && !!tab.target.root);
+   const label = attributes.title ?? descriptor.label;
+   const tooltip = attributes.title ?? descriptor.tooltip;
+ 
+@@ -91,7 +94,7 @@ function WorkspaceTabPresentationResolverInner({
+       subtitle: descriptor.subtitle,
+       tooltip,
+       modified,
+-      showCloseButton: registration.showCloseButton,
++      showCloseButton,
+       titleState: descriptor.titleState,
+       icon: descriptor.icon,
+       statusBucket: descriptor.statusBucket,
+@@ -106,7 +109,7 @@ function WorkspaceTabPresentationResolverInner({
+       tab.key,
+       tab.kind,
+       modified,
+-      registration.showCloseButton,
++      showCloseButton,
+     ],
+   );
+ 
+diff --git a/packages/app/src/stores/workspace-layout-storage.ts b/packages/app/src/stores/workspace-layout-storage.ts
+index ae0c130dd..8210078c1 100644
+--- a/packages/app/src/stores/workspace-layout-storage.ts
++++ b/packages/app/src/stores/workspace-layout-storage.ts
+@@ -36,9 +36,9 @@ const WorkspaceTabTargetStorageSchema = z.discriminatedUnion("kind", [
+   }),
+   z.strictObject({ kind: z.literal("terminal"), terminalId: z.string() }),
+   z.strictObject({ kind: z.literal("browser"), browserId: z.string() }),
+-  z.strictObject({ kind: z.literal("changes_tree") }),
++  z.strictObject({ kind: z.literal("changes_tree"), root: z.string().optional() }),
+   z.strictObject({ kind: z.literal("files") }),
+-  z.strictObject({ kind: z.literal("pull_request") }),
++  z.strictObject({ kind: z.literal("pull_request"), root: z.string().optional() }),
+   z.strictObject({
+     kind: z.literal("file"),
+     path: z.string(),
+@@ -47,6 +47,7 @@ const WorkspaceTabTargetStorageSchema = z.discriminatedUnion("kind", [
+   }),
+   z.strictObject({
+     kind: z.literal("working_diff"),
++    root: z.string().optional(),
+     focusPath: z.string().optional(),
+     focusRequestId: z.number().optional(),
+     // COMPAT(workingDiffTarget): accepted from pre-canonical tab ids; normalization removes them.
+@@ -55,7 +56,7 @@ const WorkspaceTabTargetStorageSchema = z.discriminatedUnion("kind", [
+     ignoreWhitespace: z.boolean().optional(),
+   }),
+   z.strictObject({ kind: z.literal("setup"), workspaceId: z.string() }),
+-  z.strictObject({ kind: z.literal("commit_diff"), sha: z.string() }),
++  z.strictObject({ kind: z.literal("commit_diff"), sha: z.string(), root: z.string().optional() }),
+   z.discriminatedUnion("context", [
+     z.strictObject({
+       kind: z.literal("plugin"),
+diff --git a/packages/app/src/workspace-tabs/identity.ts b/packages/app/src/workspace-tabs/identity.ts
+index 6a577a12d..a8cb2969b 100644
+--- a/packages/app/src/workspace-tabs/identity.ts
++++ b/packages/app/src/workspace-tabs/identity.ts
+@@ -1,5 +1,6 @@
+ import { normalizeWorkspaceFileLocation, workspaceFileLocationsEqual } from "@/workspace/file-open";
+ import type { WorkspaceDraftTabSetup, WorkspaceTabTarget } from "@/workspace-tabs/model";
++import { normalizeTabRoot, tabRootKey } from "@/workspace-tabs/root";
+ 
+ export function normalizeWorkspaceTabTarget(
+   value: WorkspaceTabTarget | null | undefined,
+@@ -55,17 +56,21 @@ function normalizeSimpleWorkspaceTabTarget(value: WorkspaceTabTarget): Workspace
+       const browserId = trimNonEmpty(value.browserId);
+       return browserId ? { kind: "browser", browserId } : null;
+     }
+-    case "changes_tree":
+     case "files":
+-    case "pull_request":
+-      return { kind: value.kind };
++      return { kind: "files" };
++    case "changes_tree":
++    case "pull_request": {
++      const root = normalizeTabRoot(value.root);
++      return root ? { kind: value.kind, root } : { kind: value.kind };
++    }
+     case "setup": {
+       const workspaceId = trimNonEmpty(value.workspaceId);
+       return workspaceId ? { kind: "setup", workspaceId } : null;
+     }
+     case "commit_diff": {
+       const sha = trimNonEmpty(value.sha);
+-      return sha ? { kind: "commit_diff", sha } : null;
++      const root = normalizeTabRoot(value.root);
++      return sha ? { kind: "commit_diff", sha, ...(root ? { root } : {}) } : null;
+     }
+     default:
+       return null;
+@@ -154,22 +159,26 @@ function secondaryWorkspaceTabTargetsEqual(
+     return workspaceFileLocationsEqual(left, right);
+   }
+   if (left.kind === "working_diff" && right.kind === "working_diff") {
+-    return left.focusPath === right.focusPath && left.focusRequestId === right.focusRequestId;
++    return (
++      left.root === right.root &&
++      left.focusPath === right.focusPath &&
++      left.focusRequestId === right.focusRequestId
++    );
+   }
+   if (left.kind === "files" && right.kind === "files") {
+     return true;
+   }
+   if (left.kind === "changes_tree" && right.kind === "changes_tree") {
+-    return true;
++    return left.root === right.root;
+   }
+   if (left.kind === "pull_request" && right.kind === "pull_request") {
+-    return true;
++    return left.root === right.root;
+   }
+   if (left.kind === "setup" && right.kind === "setup") {
+     return left.workspaceId === right.workspaceId;
+   }
+   if (left.kind === "commit_diff" && right.kind === "commit_diff") {
+-    return left.sha === right.sha;
++    return left.sha === right.sha && left.root === right.root;
+   }
+   return false;
+ }
+@@ -231,13 +240,17 @@ export function buildDeterministicWorkspaceTabId(target: WorkspaceTabTarget): st
+     return `setup_${target.workspaceId}`;
+   }
+   if (target.kind === "commit_diff") {
+-    return `commit_diff_${target.sha}`;
++    return tabRootKey(`commit_diff_${target.sha}`, target.root);
+   }
+-  if (target.kind === "working_diff") {
+-    return "working_diff";
++  if (target.kind === "files") {
++    return "files";
+   }
+-  if (target.kind === "changes_tree" || target.kind === "files" || target.kind === "pull_request") {
+-    return target.kind;
++  if (
++    target.kind === "working_diff" ||
++    target.kind === "changes_tree" ||
++    target.kind === "pull_request"
++  ) {
++    return tabRootKey(target.kind, target.root);
+   }
+   if (target.kind === "plugin") {
+     const identity = `${target.pluginId.length}_${target.pluginId}_${target.panelId.length}_${target.panelId}`;
+@@ -320,8 +333,10 @@ function normalizeWorkingDiffTabTarget(
+ ): WorkspaceTabTarget | null {
+   const focusPath = trimNonEmpty(value.focusPath)?.replace(/\\/g, "/") ?? null;
+   const focusRequestId = normalizePositiveInteger(value.focusRequestId);
++  const root = normalizeTabRoot(value.root);
+   return {
+     kind: "working_diff" as const,
++    ...(root ? { root } : {}),
+     ...(focusPath ? { focusPath } : {}),
+     ...(focusRequestId ? { focusRequestId } : {}),
+   };
+diff --git a/packages/app/src/workspace-tabs/model.ts b/packages/app/src/workspace-tabs/model.ts
+index f72ec3c4f..369df844f 100644
+--- a/packages/app/src/workspace-tabs/model.ts
++++ b/packages/app/src/workspace-tabs/model.ts
+@@ -15,6 +15,8 @@ export interface WorkspaceDraftTabSetup {
+ 
+ export interface WorkspaceWorkingDiffTabTarget {
+   kind: "working_diff";
++  /** Workspace-relative folder of the checkout to show. See `@/workspace-tabs/root`. */
++  root?: string;
+   focusPath?: string;
+   focusRequestId?: number;
+ }
+@@ -45,14 +47,14 @@ export type WorkspaceTabTarget =
+   | { kind: "provider_subagent"; parentAgentId: string; subagentId: string }
+   | { kind: "terminal"; terminalId: string }
+   | { kind: "browser"; browserId: string }
+-  | { kind: "changes_tree" }
++  | { kind: "changes_tree"; root?: string }
+   | { kind: "files" }
+-  | { kind: "pull_request" }
++  | { kind: "pull_request"; root?: string }
+   | WorkspaceFileTabTarget
+   | WorkspaceWorkingDiffTabTarget
+   | PluginWorkspaceTabTarget
+   | { kind: "setup"; workspaceId: string }
+-  | { kind: "commit_diff"; sha: string };
++  | { kind: "commit_diff"; sha: string; root?: string };
+ 
+ export interface WorkspaceTab {
+   tabId: string;
+diff --git a/packages/app/src/workspace-tabs/open-beside.ts b/packages/app/src/workspace-tabs/open-beside.ts
+index 3224ff9aa..c3ce19801 100644
+--- a/packages/app/src/workspace-tabs/open-beside.ts
++++ b/packages/app/src/workspace-tabs/open-beside.ts
+@@ -71,7 +71,10 @@ function canReplacePreview(input: {
+   nextTarget: WorkspaceTabTarget;
+ }): boolean {
+   if (input.nextTarget.kind === "working_diff") {
+-    return input.currentTarget.kind === "working_diff";
++    return (
++      input.currentTarget.kind === "working_diff" &&
++      input.currentTarget.root === input.nextTarget.root
++    );
+   }
+   return (
+     input.nextTarget.kind === "file" &&
+diff --git a/packages/app/src/workspace-tabs/open-supporting-view.ts b/packages/app/src/workspace-tabs/open-supporting-view.ts
+index 5d7ed501b..c578fea3e 100644
+--- a/packages/app/src/workspace-tabs/open-supporting-view.ts
++++ b/packages/app/src/workspace-tabs/open-supporting-view.ts
+@@ -32,6 +32,8 @@ interface OpenWorkspaceChangesInput extends WorkspaceViewInput {
+ 
+ interface OpenWorkspacePullRequestInput extends WorkspaceViewInput {
+   destination: PullRequestOpenLocation;
++  /** Workspace-relative folder of the checkout whose pull request to open. */
++  root?: string;
+ }
+ 
+ function openExplorerView(input: WorkspaceViewInput, view: ExplorerSidebarView): void {
+@@ -69,14 +71,14 @@ export function openWorkspacePullRequest(input: OpenWorkspacePullRequestInput):
+     const paneId = store.ensureExplorerSidebar(input.workspaceKey);
+     tabId = store.openTab({
+       workspaceKey: input.workspaceKey,
+-      target: { kind: "pull_request" },
++      target: { kind: "pull_request", root: input.root },
+       intent: "reveal",
+       placement: paneId ? { mode: "prefer", paneId } : undefined,
+     });
+   } else {
+     return openWorkspaceTargetAtLocation({
+       workspaceKey: input.workspaceKey,
+-      target: { kind: "pull_request" },
++      target: { kind: "pull_request", root: input.root },
+       location: input.destination,
+     });
+   }
+@@ -95,7 +97,9 @@ export function autoOpenWorkspacePullRequest(input: {
+     const layout =
+       store.layoutByWorkspace[workspaceKey] ?? createWorkspaceLayoutWithExplorerSidebar();
+     // A background open finds an existing PR tab wherever the user left it.
+-    if (findTabMatching(layout.root, (tab) => tab.target.kind === "pull_request")) {
++    if (
++      findTabMatching(layout.root, (tab) => tab.target.kind === "pull_request" && !tab.target.root)
++    ) {
+       return {};
+     }
+     const explorerPaneId = resolveExplorerSidebarPaneId(
+diff --git a/packages/app/src/workspace-tabs/root.ts b/packages/app/src/workspace-tabs/root.ts
+new file mode 100644
+index 000000000..e719847b5
+--- /dev/null
++++ b/packages/app/src/workspace-tabs/root.ts
+@@ -0,0 +1,43 @@
++import { isAbsolutePath } from "@/utils/path";
++
++/**
++ * A git tab's `root` is the workspace-relative folder of the checkout it shows, for a workspace
++ * that holds several repositories. Without one the tab shows the workspace's own checkout.
++ */
++export function normalizeTabRoot(value: unknown): string | undefined {
++  if (typeof value !== "string") return undefined;
++  const root = value
++    .trim()
++    .replace(/\\/g, "/")
++    .replace(/^(\.\/)+/, "")
++    .replace(/\/+$/, "");
++  if (!root || root === "." || isAbsolutePath(root) || root.split("/").includes("..")) {
++    return undefined;
++  }
++  return root;
++}
++
++/** The directory a git tab reads: the workspace directory, or its `root` folder. */
++export function resolveTabRootDirectory(
++  workspaceDirectory: string | null,
++  root: string | undefined,
++): string | null {
++  if (!workspaceDirectory || !root) return workspaceDirectory;
++  return `${workspaceDirectory.replace(/[\\/]+$/, "")}/${root}`;
++}
++
++/** A path relative to the tab's checkout, as a workspace-relative path. Absolute paths pass. */
++export function tabRootPath(root: string | undefined, path: string): string {
++  return root && !isAbsolutePath(path) ? `${root}/${path}` : path;
++}
++
++/** Suffix that keeps one tab per checkout in tab ids and resource keys. */
++export function tabRootKey(base: string, root: string | undefined): string {
++  return root ? `${base}@${root}` : base;
++}
++
++/** Names the checkout in a tab label, since several tabs of one kind can be open. */
++export function tabRootLabel(root: string | undefined, label: string): string {
++  if (!root) return label;
++  return `${root.split("/").findLast(Boolean) ?? root} · ${label}`;
++}
+-- 
+2.51.2
+
