@@ -680,21 +680,36 @@ export function StreamPanel({
           Streams is running in allowlist mode. Enable it for this project to bind workspaces,
           expose $STREAM_SCRATCH, and inject stream context into new agent tabs.
         </Text>
-        {targetRoot && settings.status === "ready" ? (
+        <View style={styles.actionRow}>
+          {targetRoot && settings.status === "ready" ? (
+            <Pressable
+              accessibilityRole="button"
+              style={({ hovered, pressed }: HoverableState) => [
+                styles.primaryButton,
+                hovered || pressed ? { opacity: 0.9 } : null,
+                settings.saving ? { opacity: 0.6 } : null,
+              ]}
+              disabled={settings.saving}
+              onPress={() => void handleEnableProject()}
+            >
+              <Icon name="Plus" size={14} color={colors.accentForeground} />
+              <Text style={styles.primaryButtonText}>Enable for {data.projectName}</Text>
+            </Pressable>
+          ) : null}
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel="Open Streams settings"
             style={({ hovered, pressed }: HoverableState) => [
-              styles.primaryButton,
-              hovered || pressed ? { opacity: 0.9 } : null,
-              settings.saving ? { opacity: 0.6 } : null,
+              styles.secondaryButton,
+              hovered || pressed ? { backgroundColor: colors.surface2 } : null,
             ]}
-            disabled={settings.saving}
-            onPress={() => void handleEnableProject()}
+            onPress={() => openScreen({ screenId: "settings" })}
           >
-            <Icon name="Plus" size={14} color={colors.accentForeground} />
-            <Text style={styles.primaryButtonText}>Enable for {data.projectName}</Text>
+            <Icon name="Settings" size={12} color={colors.foreground} />
+            <Text style={styles.secondaryButtonText}>Settings</Text>
           </Pressable>
-        ) : !targetRoot ? (
+        </View>
+        {!targetRoot ? (
           <Text style={styles.muted}>
             This workspace has no project directory on disk, so it cannot be added to the Streams
             allowlist.
@@ -722,31 +737,44 @@ export function StreamPanel({
               {data.stream?.title || workspace?.title || "Workspace"}
             </Text>
           </View>
-          {data.hasRemote ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
+            {data.hasRemote ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  syncMutation.isPending ? "Syncing stream to git" : "Sync stream to git"
+                }
+                accessibilityState={{ busy: syncMutation.isPending, disabled: syncMutation.isPending }}
+                style={({ hovered, pressed }: HoverableState) => [
+                  styles.iconButton,
+                  hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                  syncMutation.isPending ? { opacity: 0.7 } : null,
+                ]}
+                disabled={syncMutation.isPending}
+                onPress={() => syncMutation.mutate()}
+              >
+                <Icon
+                  name="RefreshCw"
+                  size={13}
+                  color={syncMutation.isPending ? colors.accent : colors.foregroundMuted}
+                />
+                {syncMutation.isPending ? (
+                  <Text style={[styles.ghostButtonText, { color: colors.accent }]}>Syncing...</Text>
+                ) : null}
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={
-                syncMutation.isPending ? "Syncing stream to git" : "Sync stream to git"
-              }
-              accessibilityState={{ busy: syncMutation.isPending, disabled: syncMutation.isPending }}
+              accessibilityLabel="Streams settings"
               style={({ hovered, pressed }: HoverableState) => [
                 styles.iconButton,
                 hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-                syncMutation.isPending ? { opacity: 0.7 } : null,
               ]}
-              disabled={syncMutation.isPending}
-              onPress={() => syncMutation.mutate()}
+              onPress={() => openScreen({ screenId: "settings" })}
             >
-              <Icon
-                name="RefreshCw"
-                size={13}
-                color={syncMutation.isPending ? colors.accent : colors.foregroundMuted}
-              />
-              {syncMutation.isPending ? (
-                <Text style={[styles.ghostButtonText, { color: colors.accent }]}>Syncing...</Text>
-              ) : null}
+              <Icon name="Settings" size={13} color={colors.foregroundMuted} />
             </Pressable>
-          ) : null}
+          </View>
         </View>
         <View style={[styles.metaRow, { justifyContent: "space-between", gap: 6 }]}>
           <View style={[styles.metaRow, { flex: 1 }]}>

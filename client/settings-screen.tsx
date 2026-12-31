@@ -15,7 +15,7 @@ import {
   useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
-import { Text } from "react-native";
+import { ScrollView, Text } from "react-native";
 import { type StreamsSettingsValues, streamsSettings } from "../shared/contracts";
 
 const INPUT_SAVE_DEBOUNCE_MS = 600;
@@ -394,5 +394,23 @@ export function StreamsSettingsScreen({ theme }: PluginSurfaceProps) {
       saveError={settings.saveError}
       theme={theme}
     />
+  );
+}
+
+export function StreamsSettingsPage(props: PluginSurfaceProps) {
+  const { theme, layout } = props;
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+      contentContainerStyle={{
+        padding: layout.compact ? 14 : 24,
+        maxWidth: 760,
+        width: "100%",
+        alignSelf: "center",
+        gap: 16,
+      }}
+    >
+      <StreamsSettingsScreen {...props} />
+    </ScrollView>
   );
 }

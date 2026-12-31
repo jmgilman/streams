@@ -2,7 +2,7 @@ import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plug
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { z } from "zod";
 import { REPO_DIFF_PANEL_ID, RepoDiffPanel } from "./client/repos-panel";
-import { StreamsSettingsScreen } from "./client/settings-screen";
+import { StreamsSettingsPage, StreamsSettingsScreen } from "./client/settings-screen";
 import { StreamPanel } from "./client/stream-panel";
 import { StreamsScreen } from "./client/streams-screen";
 
@@ -40,6 +40,11 @@ export default function contribute(client: PluginClientContext) {
       title: "Streams",
       Component: StreamsScreen,
     }),
+    client.addScreen({
+      id: "settings",
+      title: "Streams Settings",
+      Component: StreamsSettingsPage,
+    }),
     client.addSidebarHeaderItem({
       id: "streams",
       title: "Streams",
@@ -68,6 +73,15 @@ export default function contribute(client: PluginClientContext) {
       context: "global",
       onSelect({ openScreen }) {
         openScreen({ screenId: "streams" });
+      },
+    }),
+    client.addCommandCenterItem({
+      id: "open-streams-settings",
+      title: "Streams Settings",
+      icon: "Settings",
+      context: "global",
+      onSelect({ openScreen }) {
+        openScreen({ screenId: "settings" });
       },
     }),
   ];

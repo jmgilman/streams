@@ -667,6 +667,19 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
               {listQuery.isFetching ? "Refreshing..." : "Refresh"}
             </Text>
           </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Streams settings"
+            style={({ hovered, pressed }: HoverableState) => [
+              styles.chip,
+              hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+            ]}
+            onPress={() => openScreen({ screenId: "settings" })}
+          >
+            <Icon name="Settings" size={13} color={colors.foreground} />
+            <Text style={styles.chipText}>Settings</Text>
+          </Pressable>
         </View>
 
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
