@@ -61,6 +61,32 @@ cannot be aimed at a sub-repo. Streams ships its own:
 - Code: `server/repos.ts`, `shared/diff.ts`, `client/repos-panel.tsx`.
 - Checked in the real app UI through `scratch/ui-test-rig.sh` (isolated daemon + web bundle).
 
+## Independent UI review (2026-12-30, third pass)
+
+GPT-6.3 Astra reviewed the rendered UI in the rig: `scratch/REPOS_UI_REVIEW.md`, 17 findings,
+screenshots in `/tmp/streams-rig/review-shots/` (not portable). Applied in the commit after
+`c1e38ef`:
+
+- 1 stale diff: `RepoState.fingerprint` (head + base + size/mtime of uncommitted files) keys the
+  diff query; placeholder rows only survive a re-read of the same repo/path/scope.
+- 2 hidden file names: `PathText` puts the base name first, unshrinkable; numeric sort.
+- 3 scopes: `getRepoDiffRpc` takes `scope` (all | uncommitted | committed); control shown only
+  when a repo has both commits and uncommitted work.
+- 4 rename/mode: both rename paths count as uncommitted; diff parser reads `old/new mode`.
+  Renames are still a delete plus an add (`--no-renames`).
+- 5/6: dirty repos always count as changed; failed `git diff` becomes an error; `origin/<branch>`
+  stands in for a missing upstream; "pushed" / "N unpushed" / "not pushed"; base label is the ref
+  actually used.
+- 7: status uses `--untracked-files=all`, matching the diff's file list.
+- 8: PR link is a sibling of the row button, state-specific icon; collapsed Unchanged header
+  counts open PRs.
+- 10/11/13/14/16/17: sticky file headers, collapse all, long-line fold, gutter out of tab order,
+  hover titles, `aria-expanded`, wording, loading and empty states.
+
+Not applied: 9 (distinct PR lookup outcomes), prev/next file picker from 10, 12 (inactive diff
+tabs read "Repo Diff": the host only applies `setTitle` while the tab is mounted), wide-pane
+column alignment from 14, launcher naming from 15 beyond the command title.
+
 ## Not done yet
 
 - Repos panel: commit/push/open-PR actions, sidebar badge, side-by-side diff, syntax colours.
