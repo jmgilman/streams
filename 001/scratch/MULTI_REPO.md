@@ -153,6 +153,16 @@ Posted as getpaseo/paseo Discussion #15707 (Ideas): optional `root` param on the
 with the patch as evidence. Text: `scratch/UPSTREAM_DISCUSSION.md`. Patch is public at
 `jmgilman/paseo` branch `spike/panel-root` (`89e6f019a`). No screenshots attached. No reply yet.
 
+## Refresh (2026-12-31)
+
+The Repos section header has a refresh button. In a composed workspace it calls
+`syncComposedWorkspace` (`server/compose.ts`): re-scan the project root, add a worktree for every
+repo cloned there since, link new top-level entries, rewrite the manifest. A folder that was linked
+whole and now holds a repo becomes a real directory. A path that already exists in the workspace is
+skipped and reported. Nothing is removed. In a shared checkout the list is scanned on every poll, so
+the button only re-reads. The first workspace of a plain-folder project is not composed because the
+project does not exist yet when the create hook runs.
+
 ## Not done yet
 
 - Repos panel: commit/push/open-PR actions, sidebar badge, side-by-side diff, syntax colours.
