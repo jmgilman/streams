@@ -8,6 +8,7 @@
 set -euo pipefail
 
 FORK=${FORK:-/tmp/paseo-up}                 # checkout of the fork, built (build:server + expo export)
+WEB_DIST=${WEB_DIST:-$FORK/packages/app/dist}    # browser export; a desktop build overwrites it
 PLUGIN=${PLUGIN:-/tmp/streams-spike}        # Streams checkout the daemon loads
 RIG=${RIG:-/tmp/paseo-fork-rig}
 PR_SOURCE=${PR_SOURCE:-$HOME/code/dntls/infra}   # local clone with a GitHub remote
@@ -75,7 +76,7 @@ EOF
   cat > "$RIG/paseo-home/plugin-settings/streams/streams.json" <<EOF
 {"version":1,"values":{"storeRoot":"$RIG/store","scopeMode":"allowlist","allowedProjects":[],"branchPrefix":"streams","autoSync":false,"maxSyncFileBytes":2097152,"composeProjects":[],"workspaceRoot":"$RIG/ws"}}
 EOF
-  (cd "$FORK/packages/app/dist" && python3 -m http.server 8792 --bind 127.0.0.1) &
+  (cd "$WEB_DIST" && python3 -m http.server 8792 --bind 127.0.0.1) &
   trap 'kill %1 2>/dev/null' EXIT
   PASEO_HOME="$RIG/paseo-home" $PASEO daemon run
 }
