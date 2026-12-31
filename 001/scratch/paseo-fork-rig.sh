@@ -8,9 +8,11 @@
 set -euo pipefail
 
 FORK=${FORK:-/tmp/paseo-up}                 # checkout of the fork, built (build:server + expo export)
-WEB_DIST=${WEB_DIST:-$FORK/packages/app/dist}    # browser export; a desktop build overwrites it
 PLUGIN=${PLUGIN:-/tmp/streams-spike}        # Streams checkout the daemon loads
 RIG=${RIG:-/tmp/paseo-fork-rig}
+# Browser export of the app. A desktop build overwrites packages/app/dist with the Electron
+# variant, so a copy kept at $RIG/web-dist wins when it exists.
+WEB_DIST=${WEB_DIST:-$([ -d "$RIG/web-dist" ] && echo "$RIG/web-dist" || echo "$FORK/packages/app/dist")}
 PR_SOURCE=${PR_SOURCE:-$HOME/code/dntls/infra}   # local clone with a GitHub remote
 PR_BRANCH=${PR_BRANCH:-feat/testnet-dntlsd-image} # a branch of it that has a pull request
 PASEO="node $FORK/packages/cli/bin/paseo --home $RIG/paseo-home"
