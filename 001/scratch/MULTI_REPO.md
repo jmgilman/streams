@@ -87,6 +87,28 @@ Not applied: 9 (distinct PR lookup outcomes), prev/next file picker from 10, 12 
 tabs read "Repo Diff": the host only applies `setTitle` while the tab is mounted), wide-pane
 column alignment from 14, launcher naming from 15 beyond the command title.
 
+## Fork instead of duplicating? (2026-12-30, assessment only, nothing built)
+
+Read upstream at v0.23.2 (`/tmp/paseo-up`, not portable). Question: patch Paseo so its own
+Changes / diff / PR panels can target a sub-repo, instead of the plugin's own renderer.
+
+- Daemon needs no change: every checkout request is addressed by `cwd`
+  (`server/session/checkout/checkout-session.ts`, `workspace-git-service.ts` `ensureWorkspaceTarget`).
+- App: panels are thin wrappers that pass `useWorkspaceDirectory()` as `cwd` into cwd-keyed
+  components (`ChangesSurface`, `PullRequestContent`). An optional `root` on the `working_diff`,
+  `changes_tree`, `pull_request`, `commit_diff` tab targets would cover it: `workspace-tabs/model.ts`,
+  `identity.ts`, `stores/workspace-layout-storage.ts`, `panels/panel-manifest.ts` (public params are
+  strict objects today), `panels/diff-panel-content.tsx`, `panels/pull-request-panel.tsx`,
+  `git/diff-pane.tsx` (`useDiffTabNavigation`), `panels/tab-title.ts`. Estimate ~10 files.
+- Files panel and `paseo/file` already work across repos; no change needed.
+- Not covered by that patch: workspace header git actions, branch switcher, sidebar row PR badge.
+- Cost is ownership, not the patch: own desktop build, no auto-update, stock mobile client rejects
+  the new params, upstream lands ~58 commits/day (`git/diff-pane.tsx` 15 times in 30 days).
+- Upstream intent: design record getpaseo/paseo#4943 lists "organization directory" backings with
+  several checkouts and "per-checkout git panels" as a later step, unscheduled. Discussions #3254
+  and #4980 (12 upvotes each) ask for multi-repo workspaces. CONTRIBUTING: PRs closed by default,
+  missing extension points go to Discussions.
+
 ## Not done yet
 
 - Repos panel: commit/push/open-PR actions, sidebar badge, side-by-side diff, syntax colours.
