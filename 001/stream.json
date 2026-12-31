@@ -2,9 +2,11 @@
   "number": 1,
   "workspaceId": "wks_4b1021f7116593bf",
   "title": "Explore ai codebase basics",
-  "status": "active",
+  "status": "archived",
   "originHost": "studio",
   "createdAt": "2026-12-30T20:49:51.622Z",
-  "updatedAt": "2026-12-31T20:18:58.563Z",
-  "archivedAt": null
+  "updatedAt": "2026-12-31T22:19:59.869Z",
+  "archivedAt": "2026-12-31T22:19:59.869Z",
+  "resolution": "completed",
+  "supersededBy": null
 }
