@@ -1,3 +1,7 @@
+Posted 2026-12-30 as https://github.com/getpaseo/paseo/discussions/15707 (Ideas). Patch branch: https://github.com/jmgilman/paseo/tree/spike/panel-root
+
+---
+
 Related: #3254, #4980, and the design record in #4943.
 
 ## What I'm trying to do
@@ -33,7 +37,7 @@ A plugin then only has to answer "which repositories are in this workspace", and
 
 ## Evidence
 
-I tried this as a patch on v0.23.2 (`657add946`): [TODO: link to the branch]
+I tried this as a patch on v0.23.2 (`657add946`): https://github.com/jmgilman/paseo/commit/89e6f019a9f9a38457734251c5256dfee5c7e971
 
 - 14 files, +207/−71, all in `packages/app`. The daemon, the protocol and the plugin SDK are unchanged, because checkout requests are already addressed by `cwd`.
 - `root` is part of the tab identity, so each repository gets its own tabs, labelled `api · Diff`, `api · Changes`, and so on.
@@ -47,8 +51,6 @@ I ran the web build against a daemon built from the same commit, on macOS, with 
 - "Open file" from a diff opened the file at its workspace-relative path.
 - Pull request panel for a repository that has an open PR, with its checks.
 - Tabs for two repositories open at the same time, and restored after a reload.
-
-[TODO: attach screenshots of the diff tab, the Changes panel, and two repositories side by side]
 
 Not covered: the workspace header's git actions and the sidebar PR badge still read the workspace directory. I did not press Push or switch branches. I did not try review comments, dragging a file into chat, or the phone layout. I built and started the packaged desktop app but did not exercise it.
 
