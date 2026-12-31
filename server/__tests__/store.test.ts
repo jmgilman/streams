@@ -677,4 +677,90 @@ describe("Orphan branch git sync, guards, and offline collision resolution", () 
     assert.equal(cleared?.supersededBy, null);
     assert.equal(cleared?.resolutionNote, null);
   });
+
+  test("pullProjectIfStale fast-forwards remote streams, throttles repeats, and skips dirty trees", async () => {
+    const tmp = await mkdtemp(join(tmpdir(), "streams-pull-test-"));
+    const remoteDir = join(tmp, "remote.git");
+    await mkdir(remoteDir, { recursive: true });
+    const initBare = await runGit(remoteDir, ["init", "--bare"]);
+    assert.equal(initBare.exitCode, 0);
+
+    const storeA = new StreamsStore(join(tmp, "host-a"), 1024 * 1024);
+    const storeB = new StreamsStore(join(tmp, "host-b"), 1024 * 1024);
+    const identity: ProjectIdentity = {
+      projectKey: "test/pull-sync",
+      storeSlug: "test--pull-sync",
+      displayName: "pull-sync",
+      repoRoot: tmp,
+      remoteUrl: remoteDir,
+    };
+
+    // Host A creates and pushes Stream #1.
+    await storeA.updateBrief({
+      identity,
+      branchName: "streams/josh",
+      workspaceId: "wks_host_a",
+      workspaceTitle: "Host A stream",
+      content: "Goal: test second-machine pull.",
+    });
+    const syncA = await storeA.syncProject({
+      identity,
+      branchName: "streams/josh",
+      commitMessage: "host A stream 1",
+      push: true,
+    });
+    assert.equal(syncA.status, "synced");
+
+    // Host B initializes empty (clone picks up Stream #1), then Host A pushes Stream #2.
+    const { storeDir: dirB } = await storeB.ensureProject(identity, "streams/josh");
+    assert.equal((await storeB.listStreams(dirB)).length, 1);
+
+    await storeA.updateBrief({
+      identity,
+      branchName: "streams/josh",
+      workspaceId: "wks_host_a_2",
+      workspaceTitle: "Host A stream 2",
+      content: "Goal: second stream from Host A.",
+    });
+    const syncA2 = await storeA.syncProject({
+      identity,
+      branchName: "streams/josh",
+      commitMessage: "host A stream 2",
+      push: true,
+    });
+    assert.equal(syncA2.status, "synced");
+
+    // Host B pulls cleanly and immediately sees Stream #2.
+    const pull1 = await storeB.pullProjectIfStale({
+      identity,
+      branchName: "streams/josh",
+      minIntervalMs: 60_000,
+    });
+    assert.equal(pull1.updated, true);
+    const streamsOnB = await storeB.listStreams(dirB);
+    assert.equal(streamsOnB.length, 2);
+    assert.equal(streamsOnB[0].title, "Host A stream 2");
+
+    // Immediate repeat call is throttled without touching git.
+    const pull2 = await storeB.pullProjectIfStale({
+      identity,
+      branchName: "streams/josh",
+      minIntervalMs: 60_000,
+    });
+    assert.equal(pull2.updated, false);
+
+    // Dirty working tree on Host B skips pull instead of overwriting uncommitted changes.
+    await writeFile(join(dirB, "001", "brief.md"), "Uncommitted local edit\n", "utf8");
+    const pullDirty = await storeB.pullProjectIfStale({
+      identity,
+      branchName: "streams/josh",
+      minIntervalMs: 0,
+    });
+    assert.equal(pullDirty.updated, false);
+    assert.equal(pullDirty.skippedDirty, true);
+    assert.equal(
+      await readFile(join(dirB, "001", "brief.md"), "utf8"),
+      "Uncommitted local edit\n",
+    );
+  });
 });

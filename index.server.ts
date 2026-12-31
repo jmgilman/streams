@@ -444,6 +444,22 @@ export default function contribute(server: PluginServerContext) {
     }
 
     const { storeDir, hasRemote } = await store.ensureProject(identity, branchName);
+    if (hasRemote) {
+      void store
+        .pullProjectIfStale({ identity, branchName })
+        .then((res) => {
+          if (res.updated) {
+            const toNotify = new Set<string>([workspaceId]);
+            for (const item of res.renumbered ?? []) {
+              toNotify.add(item.workspaceId);
+            }
+            for (const wsId of toNotify) {
+              notifyWorkspace(wsId);
+            }
+          }
+        })
+        .catch(() => undefined);
+    }
     await store.promoteIfStagingNonEmpty({
       identity,
       branchName,
@@ -564,7 +580,10 @@ export default function contribute(server: PluginServerContext) {
     }
 
     const branchName = await getBranchName();
-    const { storeDir } = await store.ensureProject(identity, branchName);
+    const { storeDir, hasRemote } = await store.ensureProject(identity, branchName);
+    if (hasRemote) {
+      await store.pullProjectIfStale({ identity, branchName }).catch(() => undefined);
+    }
 
     await store.promoteIfStagingNonEmpty({
       identity,

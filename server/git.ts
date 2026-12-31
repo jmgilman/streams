@@ -31,6 +31,13 @@ export interface SyncResult {
   renumbered?: Array<{ from: number; to: number; workspaceId: string }>;
 }
 
+export interface PullResult {
+  updated: boolean;
+  skippedDirty?: boolean;
+  error?: string;
+  renumbered?: Array<{ from: number; to: number; workspaceId: string }>;
+}
+
 const DEFAULT_IGNORED_SEGMENTS: Record<string, true> = {
   node_modules: true,
   ".DS_Store": true,
@@ -591,4 +598,110 @@ export async function syncOrphanStore(params: {
       : "Synced with remote.",
     renumbered,
   };
+}
+
+/**
+ * Pulls remote changes from `origin/<branchName>` into an existing orphan store clone when clean.
+ * Skips silently if there is no remote, the working tree has uncommitted edits, or the remote
+ * cannot be reached.
+ */
+export async function pullOrphanStore(params: {
+  storeDir: string;
+  branchName: string;
+}): Promise<PullResult> {
+  const { storeDir, branchName } = params;
+  if (!existsSync(join(storeDir, ".git"))) {
+    return { updated: false };
+  }
+
+  const originRes = await runGit(storeDir, ["remote", "get-url", "origin"]);
+  if (originRes.exitCode !== 0 || !originRes.stdout) {
+    return { updated: false };
+  }
+
+  const statusRes = await runGit(storeDir, ["status", "--porcelain"]);
+  if (statusRes.exitCode !== 0 || statusRes.stdout.trim().length > 0) {
+    return { updated: false, skippedDirty: true };
+  }
+
+  const fetchRes = await runGit(storeDir, ["fetch", "origin", branchName], 15_000);
+  if (fetchRes.exitCode !== 0) {
+    return { updated: false };
+  }
+
+  const remoteRef = `origin/${branchName}`;
+  const remoteShaRes = await runGit(storeDir, ["rev-parse", "--verify", remoteRef]);
+  if (remoteShaRes.exitCode !== 0 || !remoteShaRes.stdout) {
+    return { updated: false };
+  }
+
+  const headShaRes = await runGit(storeDir, ["rev-parse", "--verify", "HEAD"]);
+  if (headShaRes.exitCode !== 0 || !headShaRes.stdout) {
+    const checkoutRes = await runGit(storeDir, ["checkout", "-B", branchName, remoteRef]);
+    if (checkoutRes.exitCode !== 0) {
+      return { updated: false, error: checkoutRes.stderr || checkoutRes.stdout };
+    }
+    return { updated: true };
+  }
+
+  if (headShaRes.stdout === remoteShaRes.stdout) {
+    return { updated: false };
+  }
+
+  // Already ahead of remote (unpushed local commits only).
+  const remoteIsAncestor = await runGit(storeDir, ["merge-base", "--is-ancestor", remoteRef, "HEAD"]);
+  if (remoteIsAncestor.exitCode === 0) {
+    return { updated: false };
+  }
+
+  // Clean fast-forward path.
+  const headIsAncestor = await runGit(storeDir, ["merge-base", "--is-ancestor", "HEAD", remoteRef]);
+  if (headIsAncestor.exitCode === 0) {
+    const ffRes = await runGit(storeDir, ["merge", "--ff-only", remoteRef]);
+    if (ffRes.exitCode !== 0) {
+      return { updated: false, error: ffRes.stderr || ffRes.stdout };
+    }
+    return { updated: true };
+  }
+
+  // Diverged clean histories: resolve stream number collisions then rebase/merge.
+  const mergeBase = await runGit(storeDir, ["merge-base", "HEAD", remoteRef]);
+  const renumbered = await resolveRemoteNumberCollisions(storeDir, branchName);
+  if (renumbered.length > 0) {
+    if (mergeBase.exitCode === 0 && mergeBase.stdout) {
+      await runGit(storeDir, ["reset", "--soft", mergeBase.stdout]);
+    }
+    await runGit(storeDir, ["add", "-A"]);
+    const resolveCommit = await runGit(storeDir, [
+      "commit",
+      "-m",
+      `streams: renumber on pull (${renumbered.map((r) => `${r.from}->${r.to}`).join(", ")})`,
+    ]);
+    if (resolveCommit.exitCode !== 0 && !resolveCommit.stdout.includes("nothing to commit")) {
+      return { updated: false, error: resolveCommit.stderr || resolveCommit.stdout };
+    }
+  }
+
+  if (mergeBase.exitCode === 0 && mergeBase.stdout) {
+    const rebaseRes = await runGit(storeDir, ["rebase", remoteRef]);
+    if (rebaseRes.exitCode !== 0) {
+      await runGit(storeDir, ["rebase", "--abort"]);
+      return { updated: false, error: rebaseRes.stderr || rebaseRes.stdout };
+    }
+  } else {
+    const mergeRes = await runGit(storeDir, [
+      "merge",
+      "--allow-unrelated-histories",
+      "--no-edit",
+      "-X",
+      "theirs",
+      remoteRef,
+    ]);
+    if (mergeRes.exitCode !== 0) {
+      await runGit(storeDir, ["merge", "--abort"]);
+      return { updated: false, error: mergeRes.stderr || mergeRes.stdout };
+    }
+  }
+
+  return { updated: true, renumbered };
 }

@@ -24,11 +24,13 @@ import type {
 } from "../shared/contracts";
 import {
   type ProjectIdentity,
+  type PullResult,
   type SyncResult,
   ensureOrphanStore,
   expandHome,
   getHostLabel,
   isLocalOnlyScratchPath,
+  pullOrphanStore,
   syncOrphanStore,
 } from "./git";
 
@@ -184,6 +186,8 @@ export class StreamsStore {
   private _rootDir: string;
   private _maxSyncFileBytes: number;
   private readonly projectLocks = new Map<string, Promise<unknown>>();
+  private readonly lastPullAtByStore = new Map<string, number>();
+  private readonly pullInFlightByStore = new Map<string, Promise<PullResult>>();
 
   constructor(storeRoot: string, maxSyncFileBytes = 2 * 1024 * 1024) {
     this._rootDir = expandHome(storeRoot);
@@ -987,8 +991,65 @@ export class StreamsStore {
           }
         }
       }
+      if (params.push !== false && res.status === "synced") {
+        this.lastPullAtByStore.set(storeDir, Date.now());
+      }
       return res;
     });
+  }
+
+  async pullProjectIfStale(params: {
+    identity: ProjectIdentity;
+    branchName: string;
+    minIntervalMs?: number;
+  }): Promise<PullResult> {
+    if (!params.identity.remoteUrl) {
+      return { updated: false };
+    }
+    const storeDir = this.projectStoreDir(params.identity.storeSlug);
+    const minIntervalMs = params.minIntervalMs ?? 60_000;
+    const lastPullAt = this.lastPullAtByStore.get(storeDir) ?? 0;
+    if (minIntervalMs > 0 && Date.now() - lastPullAt < minIntervalMs) {
+      return { updated: false };
+    }
+
+    const existing = this.pullInFlightByStore.get(storeDir);
+    if (existing) return existing;
+
+    const job = this.withProjectLock(storeDir, async () => {
+      const rechecked = this.lastPullAtByStore.get(storeDir) ?? 0;
+      if (minIntervalMs > 0 && Date.now() - rechecked < minIntervalMs) {
+        return { updated: false };
+      }
+      await ensureOrphanStore({
+        storeDir,
+        identity: params.identity,
+        branchName: params.branchName,
+      });
+      const res = await pullOrphanStore({
+        storeDir,
+        branchName: params.branchName,
+      });
+      this.lastPullAtByStore.set(storeDir, Date.now());
+
+      if (res.renumbered && res.renumbered.length > 0) {
+        for (const item of res.renumbered) {
+          const nextScratch = join(storeDir, formatStreamDir(item.to), "scratch");
+          const linkPath = this.activeScratchLink(item.workspaceId);
+          if (existsSync(resolve(linkPath, ".."))) {
+            await replaceSymlink(linkPath, nextScratch);
+          }
+        }
+      }
+      return res;
+    }).finally(() => {
+      if (this.pullInFlightByStore.get(storeDir) === job) {
+        this.pullInFlightByStore.delete(storeDir);
+      }
+    });
+
+    this.pullInFlightByStore.set(storeDir, job);
+    return job;
   }
 }
 
