@@ -30,14 +30,26 @@ function normalizeRoot(path: string): string {
   return path.replace(/\/+$/, "");
 }
 
+function matchesProjectRoot(entry: string, rootPath: string): boolean {
+  const normEntry = normalizeRoot(entry);
+  const normRoot = normalizeRoot(rootPath);
+  if (normEntry === normRoot) return true;
+  if (normEntry.startsWith("~/")) {
+    return normRoot.endsWith(normEntry.slice(1));
+  }
+  return false;
+}
+
 function ProjectToggleRow({
   projectRef,
-  allowedProjects,
+  selectedPaths,
+  hintSuffix,
   disabled,
   onToggle,
 }: {
   projectRef: ProjectRef;
-  allowedProjects: readonly string[];
+  selectedPaths: readonly string[];
+  hintSuffix?: (rootPath: string, isEnabled: boolean) => string | null;
   disabled: boolean;
   onToggle: (rootPath: string, enabled: boolean) => void;
 }) {
@@ -46,12 +58,12 @@ function ProjectToggleRow({
     rootPath: p.rootPath,
   }));
   if (!proj) return null;
-  const norm = normalizeRoot(proj.rootPath);
-  const isEnabled = allowedProjects.some((p) => normalizeRoot(p) === norm);
+  const isEnabled = selectedPaths.some((p) => matchesProjectRoot(p, proj.rootPath));
+  const suffix = hintSuffix?.(proj.rootPath, isEnabled);
   return (
     <SettingsSwitch
       label={proj.displayName}
-      hint={proj.rootPath}
+      hint={suffix ? `${proj.rootPath} · ${suffix}` : proj.rootPath}
       value={isEnabled}
       disabled={disabled}
       onValueChange={(checked) => onToggle(proj.rootPath, checked)}
@@ -82,6 +94,7 @@ function StreamsSettingsForm({
   latestRef.current = { values, revision, save, saveError };
 
   const [storeRootError, setStoreRootError] = useState<string | null>(null);
+  const [workspaceRootError, setWorkspaceRootError] = useState<string | null>(null);
   const [branchPrefixError, setBranchPrefixError] = useState<string | null>(null);
   const [maxSizeError, setMaxSizeError] = useState<string | null>(null);
 
@@ -124,16 +137,19 @@ function StreamsSettingsForm({
     };
   }, []);
 
-  const toggleProject = async (rootPath: string, enabled: boolean) => {
-    const norm = normalizeRoot(rootPath);
-    const curAllowed = latestRef.current.values.allowedProjects;
-    const next = enabled
-      ? Array.from(new Set([...curAllowed.filter((p) => normalizeRoot(p) !== norm), rootPath]))
-      : curAllowed.filter((p) => normalizeRoot(p) !== norm);
-    await commitPatch({ allowedProjects: next });
+  const toggleProjectInList = async (
+    field: "allowedProjects" | "composeProjects",
+    rootPath: string,
+    enabled: boolean,
+  ) => {
+    const current = latestRef.current.values[field];
+    const filtered = current.filter((p) => !matchesProjectRoot(p, rootPath));
+    const next = enabled ? [...filtered, rootPath] : filtered;
+    await commitPatch({ [field]: next });
   };
 
   const enabledCount = values.allowedProjects.length;
+  const composedCount = values.composeProjects.length;
   const mutedSize = theme.fontSize?.sm ?? 12;
 
   return (
@@ -181,15 +197,80 @@ function StreamsSettingsForm({
                 <ProjectToggleRow
                   key={ref.key}
                   projectRef={ref}
-                  allowedProjects={values.allowedProjects}
+                  selectedPaths={values.allowedProjects}
                   disabled={saving}
-                  onToggle={(rootPath, checked) => void toggleProject(rootPath, checked)}
+                  onToggle={(rootPath, checked) =>
+                    void toggleProjectInList("allowedProjects", rootPath, checked)
+                  }
                 />
               ))
             )}
           </SettingsCard>
         </SettingsSection>
       ) : null}
+
+      <SettingsSection
+        title="Multi-Repo Workspaces"
+        trailing={
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: mutedSize }}>
+            {composedCount} enabled
+          </Text>
+        }
+      >
+        <SettingsCard>
+          <SettingsInput
+            label="Composed workspaces directory"
+            hint="New workspaces in toggled projects below become isolated multi-repo copies (one detached git worktree per sub-repo, shared top-level files symlinked). Existing workspaces are not moved."
+            initialValue={values.workspaceRoot}
+            placeholder="~/.streams/ws"
+            error={workspaceRootError}
+            onChangeText={(next) => {
+              const trimmed = next.trim();
+              if (!trimmed) {
+                delete pendingPatchRef.current.workspaceRoot;
+                setWorkspaceRootError("Workspace directory cannot be empty.");
+                return;
+              }
+              setWorkspaceRootError(null);
+              if (trimmed !== latestRef.current.values.workspaceRoot) {
+                scheduleCommit({ workspaceRoot: trimmed });
+              }
+            }}
+          />
+        </SettingsCard>
+        <SettingsCard>
+          {projectRefs.length === 0 ? (
+            <Text
+              style={{
+                color: theme.colors.foregroundMuted,
+                fontSize: mutedSize,
+                padding: 12,
+              }}
+            >
+              No Paseo projects registered yet.
+            </Text>
+          ) : (
+            projectRefs.map((ref) => (
+              <ProjectToggleRow
+                key={ref.key}
+                projectRef={ref}
+                selectedPaths={values.composeProjects}
+                hintSuffix={(rootPath, isEnabled) =>
+                  isEnabled &&
+                  values.scopeMode === "allowlist" &&
+                  !values.allowedProjects.some((p) => matchesProjectRoot(p, rootPath))
+                    ? "compose only (Streams off)"
+                    : null
+                }
+                disabled={saving}
+                onToggle={(rootPath, checked) =>
+                  void toggleProjectInList("composeProjects", rootPath, checked)
+                }
+              />
+            ))
+          )}
+        </SettingsCard>
+      </SettingsSection>
 
       <SettingsSection title="Storage & Sync">
         <SettingsCard>
