@@ -7,7 +7,6 @@ import {
 } from "@getpaseo/plugin/client";
 import {
   Loading,
-  ProjectIcon,
   SettingsCard,
   SettingsInput,
   SettingsSection,
@@ -16,7 +15,7 @@ import {
   useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { Text } from "react-native";
 import { type StreamsSettingsValues, streamsSettings } from "../shared/contracts";
 
 const INPUT_SAVE_DEBOUNCE_MS = 600;
@@ -25,6 +24,10 @@ const BYTES_PER_MB = 1024 * 1024;
 function formatMb(bytes: number): string {
   const mb = bytes / BYTES_PER_MB;
   return Number.isInteger(mb) ? String(mb) : mb.toFixed(1);
+}
+
+function normalizeRoot(path: string): string {
+  return path.replace(/\/+$/, "");
 }
 
 function ProjectToggleRow({
@@ -43,22 +46,16 @@ function ProjectToggleRow({
     rootPath: p.rootPath,
   }));
   if (!proj) return null;
-  const isEnabled = allowedProjects.includes(proj.rootPath);
+  const norm = normalizeRoot(proj.rootPath);
+  const isEnabled = allowedProjects.some((p) => normalizeRoot(p) === norm);
   return (
-    <View style={{ flexDirection: "row", alignItems: "center" }}>
-      <View style={{ paddingLeft: 12 }}>
-        <ProjectIcon project={projectRef} size={16} displayName={proj.displayName} />
-      </View>
-      <View style={{ flex: 1 }}>
-        <SettingsSwitch
-          label={proj.displayName}
-          hint={proj.rootPath}
-          value={isEnabled}
-          disabled={disabled}
-          onValueChange={(checked) => onToggle(proj.rootPath, checked)}
-        />
-      </View>
-    </View>
+    <SettingsSwitch
+      label={proj.displayName}
+      hint={proj.rootPath}
+      value={isEnabled}
+      disabled={disabled}
+      onValueChange={(checked) => onToggle(proj.rootPath, checked)}
+    />
   );
 }
 
@@ -88,37 +85,51 @@ function StreamsSettingsForm({
   const [branchPrefixError, setBranchPrefixError] = useState<string | null>(null);
   const [maxSizeError, setMaxSizeError] = useState<string | null>(null);
 
-  const timersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  // Single coalesced pending patch + single timer prevents concurrent revision conflicts and flushes on unmount.
+  const pendingPatchRef = useRef<Partial<StreamsSettingsValues>>({});
+  const timerRef = useRef<NodeJS.Timeout | undefined>(undefined);
+
+  const commitPatch = async (patch: Partial<StreamsSettingsValues>) => {
+    const merged = { ...pendingPatchRef.current, ...patch };
+    pendingPatchRef.current = {};
+    clearTimeout(timerRef.current);
+    timerRef.current = undefined;
+    if (Object.keys(merged).length === 0) return;
+
+    const { values: cur, revision: rev, save: saveFn } = latestRef.current;
+    const ok = await saveFn({ ...cur, ...merged }, rev);
+    if (!ok) {
+      toast.show(latestRef.current.saveError ?? "Failed to save Streams settings", {
+        variant: "error",
+      });
+    }
+  };
+
+  const scheduleCommit = (patch: Partial<StreamsSettingsValues>) => {
+    pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = undefined;
+      void commitPatch({});
+    }, INPUT_SAVE_DEBOUNCE_MS);
+  };
 
   useEffect(() => {
     return () => {
-      for (const timer of Object.values(timersRef.current)) {
-        clearTimeout(timer);
+      clearTimeout(timerRef.current);
+      timerRef.current = undefined;
+      if (Object.keys(pendingPatchRef.current).length > 0) {
+        void commitPatch({});
       }
     };
   }, []);
 
-  const commitPatch = async (patch: Partial<StreamsSettingsValues>) => {
-    const { values: cur, revision: rev, save: saveFn, saveError: err } = latestRef.current;
-    const ok = await saveFn({ ...cur, ...patch }, rev);
-    if (!ok) {
-      toast.show(err ?? "Failed to save Streams settings", { variant: "error" });
-    }
-  };
-
-  const scheduleCommit = (field: string, patch: Partial<StreamsSettingsValues>) => {
-    clearTimeout(timersRef.current[field]);
-    timersRef.current[field] = setTimeout(() => {
-      delete timersRef.current[field];
-      void commitPatch(patch);
-    }, INPUT_SAVE_DEBOUNCE_MS);
-  };
-
   const toggleProject = async (rootPath: string, enabled: boolean) => {
+    const norm = normalizeRoot(rootPath);
     const curAllowed = latestRef.current.values.allowedProjects;
     const next = enabled
-      ? Array.from(new Set([...curAllowed, rootPath]))
-      : curAllowed.filter((p) => p !== rootPath);
+      ? Array.from(new Set([...curAllowed.filter((p) => normalizeRoot(p) !== norm), rootPath]))
+      : curAllowed.filter((p) => normalizeRoot(p) !== norm);
     await commitPatch({ allowedProjects: next });
   };
 
@@ -191,13 +202,13 @@ function StreamsSettingsForm({
             onChangeText={(next) => {
               const trimmed = next.trim();
               if (!trimmed) {
-                clearTimeout(timersRef.current.storeRoot);
+                delete pendingPatchRef.current.storeRoot;
                 setStoreRootError("Store root cannot be empty.");
                 return;
               }
               setStoreRootError(null);
               if (trimmed !== latestRef.current.values.storeRoot) {
-                scheduleCommit("storeRoot", { storeRoot: trimmed });
+                scheduleCommit({ storeRoot: trimmed });
               }
             }}
           />
@@ -210,13 +221,13 @@ function StreamsSettingsForm({
             onChangeText={(next) => {
               const trimmed = next.trim();
               if (!trimmed) {
-                clearTimeout(timersRef.current.branchPrefix);
+                delete pendingPatchRef.current.branchPrefix;
                 setBranchPrefixError("Branch prefix cannot be empty.");
                 return;
               }
               setBranchPrefixError(null);
               if (trimmed !== latestRef.current.values.branchPrefix) {
-                scheduleCommit("branchPrefix", { branchPrefix: trimmed });
+                scheduleCommit({ branchPrefix: trimmed });
               }
             }}
           />
@@ -230,14 +241,14 @@ function StreamsSettingsForm({
               const trimmed = next.trim();
               const parsed = Number.parseFloat(trimmed);
               if (!trimmed || !Number.isFinite(parsed) || parsed <= 0 || parsed > 100) {
-                clearTimeout(timersRef.current.maxSyncFileBytes);
+                delete pendingPatchRef.current.maxSyncFileBytes;
                 setMaxSizeError("Enter a number between 0.1 and 100 MB.");
                 return;
               }
               setMaxSizeError(null);
               const bytes = Math.round(parsed * BYTES_PER_MB);
               if (bytes !== latestRef.current.values.maxSyncFileBytes) {
-                scheduleCommit("maxSyncFileBytes", { maxSyncFileBytes: bytes });
+                scheduleCommit({ maxSyncFileBytes: bytes });
               }
             }}
           />
@@ -268,7 +279,7 @@ function StreamsSettingsForm({
             onChangeText={(next) => {
               const trimmed = next.trim();
               if (trimmed !== latestRef.current.values.distillProvider) {
-                scheduleCommit("distillProvider", { distillProvider: trimmed });
+                scheduleCommit({ distillProvider: trimmed });
               }
             }}
           />

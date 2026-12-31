@@ -167,12 +167,9 @@ function findBlockedScratchFile(
   scratchFiles: readonly ScratchFile[],
 ): ScratchFile | null {
   if (!warning) return null;
-  for (const file of scratchFiles) {
-    if (warning.includes(file.relPath) || warning.includes(file.name)) {
-      return file;
-    }
-  }
-  return null;
+  const byRelPath = scratchFiles.find((file) => warning.includes(file.relPath));
+  if (byRelPath) return byRelPath;
+  return scratchFiles.find((file) => warning.includes(file.name)) ?? null;
 }
 
 export function StreamPanel({
@@ -952,9 +949,18 @@ export function StreamPanel({
                   if (canSubmitNewFile) createFileMutation.mutate(newFileName.trim());
                 }}
               >
-                <Text style={styles.createButtonText}>
-                  {createFileMutation.isPending ? "Adding..." : "Add"}
-                </Text>
+                {({ hovered, pressed }: HoverableState) => (
+                  <Text
+                    style={[
+                      styles.createButtonText,
+                      canSubmitNewFile && (hovered || pressed)
+                        ? { color: colors.accentForeground }
+                        : null,
+                    ]}
+                  >
+                    {createFileMutation.isPending ? "Adding..." : "Add"}
+                  </Text>
+                )}
               </Pressable>
             </View>
           ) : null}
@@ -1054,50 +1060,57 @@ export function StreamPanel({
                     navigation && thread.reachability === "live" && thread.agentId,
                   );
                   return (
-                    <Pressable
-                      key={thread.filePath}
-                      accessibilityRole="button"
-                      style={({ hovered, pressed }: HoverableState) => [
-                        styles.listRow,
-                        hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-                      ]}
-                      onPress={() => openFileBeside(thread.filePath)}
-                    >
-                      <View style={styles.rowMain}>
-                        <Text style={styles.rowTitle} numberOfLines={1}>
-                          t{String(thread.number).padStart(2, "0")} · {thread.title}
-                        </Text>
-                        {thread.summary ? (
-                          <Text style={styles.rowSub} numberOfLines={2}>
-                            {thread.summary}
+                    <View key={thread.filePath} style={[styles.listRow, { paddingVertical: 0, paddingHorizontal: 0, marginHorizontal: -6 }]}>
+                      <Pressable
+                        accessibilityRole="button"
+                        style={({ hovered, pressed }: HoverableState) => [
+                          {
+                            flex: 1,
+                            minWidth: 0,
+                            flexDirection: "row",
+                            alignItems: "flex-start",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            paddingVertical: 6,
+                            paddingHorizontal: 6,
+                            borderRadius: 5,
+                          },
+                          hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                        ]}
+                        onPress={() => openFileBeside(thread.filePath)}
+                      >
+                        <View style={styles.rowMain}>
+                          <Text style={styles.rowTitle} numberOfLines={1}>
+                            t{String(thread.number).padStart(2, "0")} · {thread.title}
                           </Text>
-                        ) : null}
-                      </View>
-                      <View style={styles.threadRight}>
+                          {thread.summary ? (
+                            <Text style={styles.rowSub} numberOfLines={2}>
+                              {thread.summary}
+                            </Text>
+                          ) : null}
+                        </View>
                         <View style={styles.statusPill}>
                           <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
                           <Text style={[styles.statusText, { color: statusColor }]}>
                             {thread.reachability}
                           </Text>
                         </View>
-                        {canOpenLiveAgent ? (
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={`Switch to live thread t${thread.number}`}
-                            style={({ hovered, pressed }: HoverableState) => [
-                              styles.iconButton,
-                              hovered || pressed ? { backgroundColor: colors.surface1 } : null,
-                            ]}
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              navigation!.openAgent({ agentId: thread.agentId });
-                            }}
-                          >
-                            <Icon name="MessageSquare" size={12} color={colors.foregroundMuted} />
-                          </Pressable>
-                        ) : null}
-                      </View>
-                    </Pressable>
+                      </Pressable>
+                      {canOpenLiveAgent ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Switch to live thread t${thread.number}`}
+                          style={({ hovered, pressed }: HoverableState) => [
+                            styles.iconButton,
+                            { alignSelf: "center", marginRight: 2 },
+                            hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                          ]}
+                          onPress={() => navigation!.openAgent({ agentId: thread.agentId })}
+                        >
+                          <Icon name="MessageSquare" size={12} color={colors.foregroundMuted} />
+                        </Pressable>
+                      ) : null}
+                    </View>
                   );
                 })}
               </View>

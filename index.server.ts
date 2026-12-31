@@ -864,7 +864,7 @@ export default function contribute(server: PluginServerContext) {
       }
       projects.push({
         projectId: proj.projectId,
-        projectRoot: identity.repoRoot,
+        projectRoot: proj.projectRootPath,
         projectKey: identity.projectKey,
         projectName: identity.displayName,
         enabled,

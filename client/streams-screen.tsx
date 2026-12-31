@@ -1,7 +1,5 @@
 import {
   type PluginScreenProps,
-  type ProjectRef,
-  useProject,
   useProjects,
   useRpc,
   useSettings,
@@ -47,21 +45,7 @@ function parseSelectedParams(
   return { projectKey: params.projectKey, streamNumber: num };
 }
 
-function ProjectRefIconLookup({
-  projectRef,
-  targetRootPath,
-  displayName,
-}: {
-  projectRef: ProjectRef;
-  targetRootPath: string;
-  displayName: string;
-}) {
-  const rootPath = useProject(projectRef, (p) => p.rootPath);
-  if (!rootPath || rootPath !== targetRootPath) return null;
-  return <ProjectIcon project={projectRef} size={16} displayName={displayName} />;
-}
-
-export function StreamsScreen({ theme, layout, params, navigation }: PluginScreenProps) {
+export function StreamsScreen({ theme, layout, params, navigation, openScreen }: PluginScreenProps) {
   const { colors } = theme;
   const fsSm = theme.fontSize?.sm ?? 12;
   const fsBase = theme.fontSize?.base ?? 13;
@@ -72,6 +56,10 @@ export function StreamsScreen({ theme, layout, params, navigation }: PluginScree
   const getDetail = useRpc(getStreamDetailRpc);
   const settings = useSettings(streamsSettings);
   const projectRefs = useProjects();
+  const projectRefById = useMemo(
+    () => new Map(projectRefs.map((ref) => [ref.id, ref])),
+    [projectRefs],
+  );
   const toast = useToast();
 
   const [queryText, setQueryText] = useState("");
@@ -81,13 +69,23 @@ export function StreamsScreen({ theme, layout, params, navigation }: PluginScree
     parseSelectedParams(params),
   );
 
-  // Sync deep-link params when navigated from StreamPanel while already mounted.
+  // Keep selection strictly synced with URL params (including clearing back to All Streams).
   useEffect(() => {
-    const next = parseSelectedParams(params);
-    if (next) {
-      setSelected(next);
-    }
+    setSelected(parseSelectedParams(params));
   }, [params.projectKey, params.streamNumber]);
+
+  const navigateToAllStreams = () => {
+    setSelected(null);
+    openScreen({ screenId: "streams" });
+  };
+
+  const navigateToStream = (projectKey: string, streamNumber: number) => {
+    setSelected({ projectKey, streamNumber });
+    openScreen({
+      screenId: "streams",
+      params: { projectKey, streamNumber: String(streamNumber) },
+    });
+  };
 
   // Debounce search filter to avoid firing git/store scans per keystroke.
   useEffect(() => {
@@ -286,7 +284,7 @@ export function StreamsScreen({ theme, layout, params, navigation }: PluginScree
               styles.chip,
               hovered || pressed ? { backgroundColor: colors.surface2 } : null,
             ]}
-            onPress={() => setSelected(null)}
+            onPress={navigateToAllStreams}
           >
             <Icon name="ArrowLeft" size={14} color={colors.foreground} />
             <Text style={styles.chipText}>All Streams</Text>
@@ -340,7 +338,7 @@ export function StreamsScreen({ theme, layout, params, navigation }: PluginScree
                 styles.chip,
                 hovered || pressed ? { backgroundColor: colors.surface2 } : null,
               ]}
-              onPress={() => setSelected(null)}
+              onPress={navigateToAllStreams}
             >
               <Text style={styles.chipText}>Back to All Streams</Text>
             </Pressable>
@@ -379,22 +377,21 @@ export function StreamsScreen({ theme, layout, params, navigation }: PluginScree
                         ? colors.foregroundMuted
                         : colors.accent;
                   return (
-                    <Pressable
-                      key={t.filePath}
-                      accessibilityRole="button"
-                      style={({ hovered, pressed }: HoverableState) => [
-                        styles.row,
-                        hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-                      ]}
-                      onPress={() => {
-                        if (canOpenAgent) {
-                          navigation!.openAgent({ agentId: t.agentId });
-                        } else {
-                          void handleCopyPath(t.filePath, `t${String(t.number).padStart(2, "0")}`);
-                        }
-                      }}
-                    >
-                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <View key={t.filePath} style={styles.row}>
+                      <Pressable
+                        accessibilityRole="button"
+                        style={({ hovered, pressed }: HoverableState) => [
+                          { flex: 1, minWidth: 0, gap: 2, borderRadius: 4, padding: 2, margin: -2 },
+                          hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                        ]}
+                        onPress={() => {
+                          if (canOpenAgent) {
+                            navigation!.openAgent({ agentId: t.agentId });
+                          } else {
+                            void handleCopyPath(t.filePath, `t${String(t.number).padStart(2, "0")}`);
+                          }
+                        }}
+                      >
                         <Text style={styles.rowTitle} numberOfLines={1}>
                           t{String(t.number).padStart(2, "0")} · {t.title}
                         </Text>
@@ -403,7 +400,7 @@ export function StreamsScreen({ theme, layout, params, navigation }: PluginScree
                             {t.summary}
                           </Text>
                         ) : null}
-                      </View>
+                      </Pressable>
                       <View style={styles.inlineActions}>
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                           <View style={[styles.statusDot, { backgroundColor: dotColor }]} />
@@ -417,10 +414,7 @@ export function StreamsScreen({ theme, layout, params, navigation }: PluginScree
                               styles.iconPill,
                               hovered || pressed ? { backgroundColor: colors.surface2 } : null,
                             ]}
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              navigation!.openAgent({ agentId: t.agentId });
-                            }}
+                            onPress={() => navigation!.openAgent({ agentId: t.agentId })}
                           >
                             <Icon name="MessageSquare" size={12} color={colors.foreground} />
                             <Text style={styles.chipText}>Open</Text>
@@ -433,15 +427,14 @@ export function StreamsScreen({ theme, layout, params, navigation }: PluginScree
                             styles.iconPill,
                             hovered || pressed ? { backgroundColor: colors.surface2 } : null,
                           ]}
-                          onPress={(e) => {
-                            e.stopPropagation();
-                            void handleCopyPath(t.filePath, `t${String(t.number).padStart(2, "0")}`);
-                          }}
+                          onPress={() =>
+                            void handleCopyPath(t.filePath, `t${String(t.number).padStart(2, "0")}`)
+                          }
                         >
                           <Icon name="Copy" size={12} color={colors.foregroundMuted} />
                         </Pressable>
                       </View>
-                    </Pressable>
+                    </View>
                   );
                 })
               )}
@@ -608,14 +601,13 @@ export function StreamsScreen({ theme, layout, params, navigation }: PluginScree
           <View key={proj.projectKey} style={styles.card}>
             <View style={styles.projectHeader}>
               <View style={styles.projectTitleRow}>
-                {projectRefs.map((ref) => (
-                  <ProjectRefIconLookup
-                    key={ref.key}
-                    projectRef={ref}
-                    targetRootPath={proj.projectRoot}
+                {proj.projectId && projectRefById.get(proj.projectId) ? (
+                  <ProjectIcon
+                    project={projectRefById.get(proj.projectId)!}
+                    size={16}
                     displayName={proj.projectName}
                   />
-                ))}
+                ) : null}
                 <Text style={styles.projectTitle} numberOfLines={1}>
                   {proj.projectName}
                 </Text>
@@ -651,9 +643,7 @@ export function StreamsScreen({ theme, layout, params, navigation }: PluginScree
                     styles.row,
                     hovered || pressed ? { backgroundColor: colors.surface2 } : null,
                   ]}
-                  onPress={() =>
-                    setSelected({ projectKey: proj.projectKey, streamNumber: s.number })
-                  }
+                  onPress={() => navigateToStream(proj.projectKey, s.number)}
                 >
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                     <Text style={styles.rowTitle} numberOfLines={1}>
