@@ -66,6 +66,13 @@ export interface RepoStatus {
   pinned: boolean;
 }
 
+/** What re-reading the project root added to an existing composed workspace. */
+export interface SyncReport {
+  added: string[];
+  linked: string[];
+  skipped: Array<{ rel: string; reason: string }>;
+}
+
 export interface DecomposeReport {
   removed: string[];
   kept: Array<{ rel: string; reason: string }>;
@@ -174,6 +181,27 @@ export async function readManifest(workspacePath: string): Promise<ComposedManif
   }
 }
 
+async function addWorktree(manifest: ComposedManifest, repo: ProjectRepo, fetch: boolean): Promise<void> {
+  const { startRef, startSha } = await resolveStartRef(repo, fetch);
+  const target = repo.rel === "." ? manifest.path : join(manifest.path, repo.rel);
+  await mkdir(dirname(target), { recursive: true });
+  const res = await runGit(repo.base, ["worktree", "add", "--detach", target, startSha], 120_000);
+  if (res.exitCode !== 0) throw new Error(`${repo.rel}: git worktree add failed: ${res.stderr}`);
+  manifest.repos.push({ rel: repo.rel, base: repo.base, startRef, startSha, pinned: repo.pinnedSha !== null });
+}
+
+async function writeManifest(manifest: ComposedManifest): Promise<void> {
+  manifest.repos.sort((a, b) => a.rel.localeCompare(b.rel));
+  await writeFile(manifestPathFor(manifest.path), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  return lstat(path).then(
+    () => true,
+    () => false,
+  );
+}
+
 export async function composeWorkspace(params: {
   layout: ProjectLayout;
   dest: string;
@@ -196,14 +224,7 @@ export async function composeWorkspace(params: {
     links: [],
   };
 
-  async function add(repo: ProjectRepo): Promise<void> {
-    const { startRef, startSha } = await resolveStartRef(repo, fetch);
-    const target = repo.rel === "." ? dest : join(dest, repo.rel);
-    await mkdir(dirname(target), { recursive: true });
-    const res = await runGit(repo.base, ["worktree", "add", "--detach", target, startSha], 120_000);
-    if (res.exitCode !== 0) throw new Error(`${repo.rel}: git worktree add failed: ${res.stderr}`);
-    manifest.repos.push({ rel: repo.rel, base: repo.base, startRef, startSha, pinned: repo.pinnedSha !== null });
-  }
+  const add = (repo: ProjectRepo) => addWorktree(manifest, repo, fetch);
 
   try {
     // The root repository owns the directory, so it must exist before anything nests inside it.
@@ -221,13 +242,58 @@ export async function composeWorkspace(params: {
       await symlink(join(layout.projectRoot, rel), target);
       manifest.links.push(rel);
     }
-    manifest.repos.sort((a, b) => a.rel.localeCompare(b.rel));
-    await writeFile(manifestPathFor(dest), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    await writeManifest(manifest);
     return manifest;
   } catch (error) {
     await decomposeManifest(manifest, { force: true });
     throw error;
   }
+}
+
+/**
+ * Re-reads the project root and brings a composed workspace up to date with it: a repository
+ * cloned there since becomes a worktree, a new top-level entry becomes a link. Nothing already in
+ * the workspace is moved or removed. Returns null for a directory that is not a composed workspace.
+ */
+export async function syncComposedWorkspace(workspacePath: string, opts: { fetch?: boolean } = {}): Promise<SyncReport | null> {
+  const manifest = await readManifest(resolve(workspacePath));
+  if (!manifest) return null;
+  const layout = await detectProjectLayout(manifest.projectRoot);
+  const report: SyncReport = { added: [], linked: [], skipped: [] };
+  const have = new Set(manifest.repos.map((r) => r.rel));
+
+  // One at a time: two new repositories can share a container directory that is still a link.
+  for (const repo of layout.repos) {
+    if (have.has(repo.rel) || repo.rel === ".") continue;
+    // A folder that held no repository at creation was linked whole; it has to become a real directory first.
+    const top = repo.rel.split("/")[0];
+    const linkIndex = manifest.links.indexOf(top);
+    if (linkIndex >= 0) {
+      await unlink(join(manifest.path, top));
+      manifest.links.splice(linkIndex, 1);
+    }
+    if (await pathExists(join(manifest.path, repo.rel))) {
+      report.skipped.push({ rel: repo.rel, reason: "a file or folder with that name already exists in this workspace" });
+      continue;
+    }
+    try {
+      await addWorktree(manifest, repo, opts.fetch ?? true);
+      report.added.push(repo.rel);
+    } catch (error) {
+      report.skipped.push({ rel: repo.rel, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  for (const rel of layout.shared) {
+    const target = join(manifest.path, rel);
+    if (await pathExists(target)) continue;
+    await symlink(join(layout.projectRoot, rel), target);
+    manifest.links.push(rel);
+    report.linked.push(rel);
+  }
+
+  await writeManifest(manifest);
+  return report;
 }
 
 export async function composedStatus(manifest: ComposedManifest): Promise<RepoStatus[]> {

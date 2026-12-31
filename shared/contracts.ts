@@ -199,6 +199,16 @@ export const getWorkspaceReposRpc = defineRpc({
   }),
 });
 
+/** Re-reads the project folder and adds repositories cloned there since the workspace was created. */
+export const refreshWorkspaceReposRpc = defineRpc({
+  name: "streams.refresh-workspace-repos",
+  input: z.object({ workspaceId: z.string() }),
+  output: z.object({
+    added: z.array(z.string()),
+    skipped: z.array(z.object({ rel: z.string(), reason: z.string() })),
+  }),
+});
+
 export const getWorkspacePullRequestsRpc = defineRpc({
   name: "streams.get-workspace-pull-requests",
   input: z.object({ workspaceId: z.string() }),

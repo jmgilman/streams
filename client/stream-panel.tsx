@@ -3,6 +3,7 @@ import {
   useRpc,
   useSettings,
   useSubscription,
+  useTabState,
   useWorkspace,
   useWorkspaceLayout,
 } from "@getpaseo/plugin/client";
@@ -10,6 +11,7 @@ import { Icon, Loading, Markdown, ScrollView, TextInput, useToast } from "@getpa
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, type PressableStateCallbackType, Text, View } from "react-native";
+import { z } from "zod";
 import {
   type ScratchFile,
   type StreamResolution,
@@ -22,17 +24,26 @@ import {
   syncWorkspaceStreamRpc,
   watchWorkspaceStreamSub,
 } from "../shared/contracts";
+import { ReposSection } from "./repos-panel";
 import {
   ResolutionDrawer,
   ResolutionTriggerPill,
   StreamOutcomeBadge,
 } from "./resolution-picker";
+import { SectionHeader } from "./section-header";
 
 type HoverableState = PressableStateCallbackType & { hovered?: boolean };
 
-const BRIEF_COLLAPSED_HEIGHT = 172;
-const BRIEF_LONG_LINE_THRESHOLD = 9;
-const BRIEF_LONG_CHAR_THRESHOLD = 360;
+/** Which sections are open; saved with the tab, so each workspace keeps its own. */
+const SectionsSchema = z.object({
+  repos: z.boolean(),
+  brief: z.boolean(),
+  scratch: z.boolean(),
+  threads: z.boolean(),
+  streams: z.boolean(),
+});
+type Sections = z.infer<typeof SectionsSchema>;
+const DEFAULT_SECTIONS: Sections = { repos: true, brief: false, scratch: false, threads: true, streams: false };
 const TREE_INDENT_PER_LEVEL = 12;
 
 function formatBytes(bytes: number): string {
@@ -184,6 +195,7 @@ export function StreamPanel({
   navigation,
   theme,
   layout,
+  tab,
   openScreen,
 }: PluginWorkspacePanelProps) {
   const { colors } = theme;
@@ -211,10 +223,14 @@ export function StreamPanel({
 
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [newFileName, setNewFileName] = useState("");
-  const [briefExpanded, setBriefExpanded] = useState(false);
-  const [briefNaturalHeight, setBriefNaturalHeight] = useState(0);
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, true>>({});
   const [resolutionOpen, setResolutionOpen] = useState(false);
+  const [sections, setSections] = useTabState(tab, SectionsSchema, DEFAULT_SECTIONS);
+  const toggleSection = (id: keyof Sections) => setSections({ ...sections, [id]: !sections[id] });
+  const openNewFile = () => {
+    setNewFileOpen(true);
+    if (!sections.scratch) setSections({ ...sections, scratch: true });
+  };
 
   const query = useQuery({
     queryKey: ["streams", "workspace", workspaceId],
@@ -228,8 +244,6 @@ export function StreamPanel({
   useEffect(() => {
     setNewFileOpen(false);
     setNewFileName("");
-    setBriefExpanded(false);
-    setBriefNaturalHeight(0);
     setCollapsedDirs({});
     setResolutionOpen(false);
   }, [workspaceId]);
@@ -378,19 +392,6 @@ export function StreamPanel({
       treeHeaderPad: {
         paddingHorizontal: layout.compact ? 12 : 14,
       },
-      sectionHeader: {
-        flexDirection: "row" as const,
-        alignItems: "center" as const,
-        justifyContent: "space-between" as const,
-        gap: 8,
-      },
-      sectionTitle: {
-        color: colors.foregroundMuted,
-        fontSize: fsXs,
-        fontWeight: "600" as const,
-        textTransform: "uppercase" as const,
-        letterSpacing: 0.6,
-      },
       ghostButton: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
@@ -411,13 +412,6 @@ export function StreamPanel({
         paddingHorizontal: 5,
         paddingVertical: 4,
         borderRadius: 4,
-      },
-      briefCollapsedWrap: {
-        maxHeight: BRIEF_COLLAPSED_HEIGHT,
-        overflow: "hidden" as const,
-        borderBottomColor: colors.border,
-        borderBottomWidth: 1,
-        paddingBottom: 2,
       },
       expandToggle: {
         flexDirection: "row" as const,
@@ -712,11 +706,6 @@ export function StreamPanel({
 
   const otherStreams = data.siblingStreams.filter((s) => !data.stream || s.number !== data.stream.number);
   const briefTrimmed = data.brief.trim();
-  const briefLines = briefTrimmed ? briefTrimmed.split(/\r?\n/).length : 0;
-  const briefOverflows =
-    briefLines > BRIEF_LONG_LINE_THRESHOLD ||
-    briefTrimmed.length > BRIEF_LONG_CHAR_THRESHOLD ||
-    briefNaturalHeight > BRIEF_COLLAPSED_HEIGHT + 8;
   const blockedFile = findBlockedScratchFile(data.lastSyncWarning, data.scratchFiles);
   const canSubmitNewFile = newFileName.trim().length > 0 && !createFileMutation.isPending;
 
@@ -847,6 +836,14 @@ export function StreamPanel({
       </View>
 
       <ScrollView style={styles.root} contentContainerStyle={styles.scrollContent}>
+        <ReposSection
+          workspaceId={workspaceId}
+          theme={theme}
+          layout={layout}
+          open={sections.repos}
+          onToggle={() => toggleSection("repos")}
+        />
+
         {/* Unmaterialized stream onboarding */}
         {!data.materialized ? (
           <View style={styles.section}>
@@ -878,7 +875,7 @@ export function StreamPanel({
                     styles.secondaryButton,
                     hovered || pressed ? { backgroundColor: colors.surface2 } : null,
                   ]}
-                  onPress={() => setNewFileOpen(true)}
+                  onPress={openNewFile}
                 >
                   <Icon name="FilePlus" size={12} color={colors.foreground} />
                   <Text style={styles.secondaryButtonText}>New scratch file</Text>
@@ -889,58 +886,29 @@ export function StreamPanel({
         ) : (
           /* Brief */
           <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Brief</Text>
-              {data.briefPath ? (
-                <Pressable
-                  accessibilityRole="button"
-                  style={({ hovered, pressed }: HoverableState) => [
-                    styles.ghostButton,
-                    hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-                  ]}
-                  onPress={() => openFileBeside(data.briefPath!)}
-                >
-                  <Icon name="FileEdit" size={11} color={colors.foregroundMuted} />
-                  <Text style={styles.ghostButtonText}>Open</Text>
-                </Pressable>
-              ) : null}
-            </View>
-
-            {briefTrimmed ? (
-              <>
-                <View style={!briefExpanded && briefOverflows ? styles.briefCollapsedWrap : undefined}>
-                  <View
-                    onLayout={(e) => {
-                      const h = e.nativeEvent.layout.height;
-                      if (Math.abs(h - briefNaturalHeight) > 1) {
-                        setBriefNaturalHeight(h);
-                      }
-                    }}
-                  >
-                    <Markdown>{briefTrimmed}</Markdown>
-                  </View>
-                </View>
-                {briefOverflows ? (
+            <SectionHeader
+              title="Brief"
+              open={sections.brief}
+              onToggle={() => toggleSection("brief")}
+              theme={theme}
+              action={
+                data.briefPath ? (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityState={{ expanded: briefExpanded }}
                     style={({ hovered, pressed }: HoverableState) => [
-                      styles.expandToggle,
+                      styles.ghostButton,
                       hovered || pressed ? { backgroundColor: colors.surface2 } : null,
                     ]}
-                    onPress={() => setBriefExpanded((v) => !v)}
+                    onPress={() => openFileBeside(data.briefPath!)}
                   >
-                    <Icon
-                      name={briefExpanded ? "ChevronUp" : "ChevronDown"}
-                      size={12}
-                      color={colors.accent}
-                    />
-                    <Text style={styles.expandToggleText}>
-                      {briefExpanded ? "Show less" : "Show full brief"}
-                    </Text>
+                    <Icon name="FileEdit" size={11} color={colors.foregroundMuted} />
+                    <Text style={styles.ghostButtonText}>Open</Text>
                   </Pressable>
-                ) : null}
-              </>
+                ) : null
+              }
+            />
+            {!sections.brief ? null : briefTrimmed ? (
+              <Markdown>{briefTrimmed}</Markdown>
             ) : (
               <Text style={styles.muted}>No stream brief yet.</Text>
             )}
@@ -949,32 +917,38 @@ export function StreamPanel({
 
         {/* Scratch File Tree */}
         <View style={styles.treeSection}>
-          <View style={[styles.sectionHeader, styles.treeHeaderPad]}>
-            <Text style={styles.sectionTitle}>Scratch ({data.scratchFiles.length})</Text>
-            <Pressable
-              accessibilityRole="button"
-              style={({ hovered, pressed }: HoverableState) => [
-                styles.ghostButton,
-                hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-              ]}
-              onPress={() => {
-                if (newFileOpen) {
-                  closeNewFileInput();
-                } else {
-                  setNewFileOpen(true);
-                }
-              }}
-            >
-              <Icon
-                name={newFileOpen ? "X" : "FilePlus"}
-                size={11}
-                color={colors.foregroundMuted}
-              />
-              <Text style={styles.ghostButtonText}>{newFileOpen ? "Cancel" : "New file"}</Text>
-            </Pressable>
-          </View>
+          <SectionHeader
+            title={`Scratch (${data.scratchFiles.length})`}
+            open={sections.scratch}
+            onToggle={() => toggleSection("scratch")}
+            theme={theme}
+            pad={layout.compact ? 12 : 14}
+            action={
+              <Pressable
+                accessibilityRole="button"
+                style={({ hovered, pressed }: HoverableState) => [
+                  styles.ghostButton,
+                  hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                ]}
+                onPress={() => {
+                  if (newFileOpen) {
+                    closeNewFileInput();
+                  } else {
+                    openNewFile();
+                  }
+                }}
+              >
+                <Icon
+                  name={newFileOpen ? "X" : "FilePlus"}
+                  size={11}
+                  color={colors.foregroundMuted}
+                />
+                <Text style={styles.ghostButtonText}>{newFileOpen ? "Cancel" : "New file"}</Text>
+              </Pressable>
+            }
+          />
 
-          {newFileOpen ? (
+          {sections.scratch && newFileOpen ? (
             <View style={[styles.inputRow, styles.treeHeaderPad]}>
               <TextInput
                 style={styles.input}
@@ -1028,7 +1002,7 @@ export function StreamPanel({
             </View>
           ) : null}
 
-          {treeRows.length === 0 ? (
+          {!sections.scratch ? null : treeRows.length === 0 ? (
             <Text style={[styles.muted, styles.treeHeaderPad]}>
               Empty — agents write working files to $STREAM_SCRATCH.
             </Text>
@@ -1112,8 +1086,13 @@ export function StreamPanel({
         {/* Threads */}
         {data.materialized || data.threads.length > 0 ? (
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Threads ({data.threads.length})</Text>
-            {data.threads.length === 0 ? (
+            <SectionHeader
+              title={`Threads (${data.threads.length})`}
+              open={sections.threads}
+              onToggle={() => toggleSection("threads")}
+              theme={theme}
+            />
+            {!sections.threads ? null : data.threads.length === 0 ? (
               <Text style={styles.muted}>No thread checkpoints recorded yet.</Text>
             ) : (
               <View style={{ gap: 2 }}>
@@ -1183,22 +1162,25 @@ export function StreamPanel({
 
         {/* Other Streams */}
         <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>
-              {otherStreams.length > 0 ? `Project Streams (${otherStreams.length})` : "Project Streams"}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              style={({ hovered, pressed }: HoverableState) => [
-                styles.ghostButton,
-                hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-              ]}
-              onPress={() => openScreen({ screenId: "streams" })}
-            >
-              <Text style={styles.ghostButtonText}>Browse all</Text>
-            </Pressable>
-          </View>
-          {otherStreams.length === 0 ? (
+          <SectionHeader
+            title={otherStreams.length > 0 ? `Project Streams (${otherStreams.length})` : "Project Streams"}
+            open={sections.streams}
+            onToggle={() => toggleSection("streams")}
+            theme={theme}
+            action={
+              <Pressable
+                accessibilityRole="button"
+                style={({ hovered, pressed }: HoverableState) => [
+                  styles.ghostButton,
+                  hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                ]}
+                onPress={() => openScreen({ screenId: "streams" })}
+              >
+                <Text style={styles.ghostButtonText}>Browse all</Text>
+              </Pressable>
+            }
+          />
+          {!sections.streams ? null : otherStreams.length === 0 ? (
             <Text style={styles.muted}>No other streams in {data.projectName} yet.</Text>
           ) : (
             <View style={{ gap: 2 }}>

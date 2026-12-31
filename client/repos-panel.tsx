@@ -4,7 +4,7 @@ import {
   useRpc,
   useWorkspaceLayout,
 } from "@getpaseo/plugin/client";
-import { FlatList, Icon, Loading, ScrollView } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, Loading, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, type PressableStateCallbackType, Text, View } from "react-native";
@@ -16,8 +16,10 @@ import {
   getRepoDiffRpc,
   getWorkspacePullRequestsRpc,
   getWorkspaceReposRpc,
+  refreshWorkspaceReposRpc,
 } from "../shared/contracts";
 import { type DiffFileRow, type DiffRow, parseUnifiedDiff } from "../shared/diff";
+import { SectionHeader } from "./section-header";
 
 type HoverableState = PressableStateCallbackType & { hovered?: boolean };
 type Theme = PluginWorkspacePanelProps["theme"];
@@ -139,7 +141,11 @@ function UncommittedDot({ theme }: { theme: Theme }) {
 
 // --- Repos list ---------------------------------------------------------------------------
 
-export function ReposPanel({ workspaceId, theme, layout }: PluginWorkspacePanelProps) {
+/** The Repos section of the Stream panel. Renders nothing for a workspace that is a single repository. */
+export function ReposSection({ workspaceId, theme, layout, open, onToggle }: Pick<PluginWorkspacePanelProps, "workspaceId" | "theme" | "layout"> & {
+  open: boolean;
+  onToggle: () => void;
+}) {
   const { colors } = theme;
   const fsXs = Math.max(10, (theme.fontSize?.sm ?? 12) - 1);
   const fsSm = theme.fontSize?.sm ?? 12;
@@ -149,8 +155,11 @@ export function ReposPanel({ workspaceId, theme, layout }: PluginWorkspacePanelP
   const workspaceLayout = useWorkspaceLayout(workspaceId);
   const getRepos = useRpc(getWorkspaceReposRpc);
   const getPullRequests = useRpc(getWorkspacePullRequestsRpc);
+  const refreshRepos = useRpc(refreshWorkspaceReposRpc);
+  const toast = useToast();
   const [expanded, setExpanded] = useState<Record<string, true>>({});
   const [showUnchanged, setShowUnchanged] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [width, setWidth] = useState(0);
   const wide = width >= WIDE_PANE;
 
@@ -168,7 +177,7 @@ export function ReposPanel({ workspaceId, theme, layout }: PluginWorkspacePanelP
   const prQuery = useQuery({
     queryKey: ["streams", "repo-prs", workspaceId, pushedBranches],
     queryFn: () => getPullRequests({ workspaceId }),
-    enabled: pushedBranches.length > 0,
+    enabled: open && pushedBranches.length > 0,
     refetchInterval: PR_POLL_MS,
   });
   const pullRequests = prQuery.data?.pullRequests ?? {};
@@ -184,6 +193,23 @@ export function ReposPanel({ workspaceId, theme, layout }: PluginWorkspacePanelP
       { placement: { type: "focused" } },
     );
   };
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      const { added, skipped } = await refreshRepos({ workspaceId });
+      await query.refetch();
+      if (added.length > 0) {
+        // A new repository has no changes yet, so it would land out of sight.
+        setShowUnchanged(true);
+        toast.show(`Added ${added.map(repoLabel).join(", ")}`, { variant: "success" });
+      }
+      for (const item of skipped) toast.show(`Could not add ${item.rel}: ${item.reason}`, { variant: "error" });
+    } catch (error) {
+      toast.show(errorText(error), { variant: "error" });
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const toggle = (rel: string) => {
     setExpanded((prev) => {
       if (!prev[rel]) return { ...prev, [rel]: true };
@@ -195,45 +221,9 @@ export function ReposPanel({ workspaceId, theme, layout }: PluginWorkspacePanelP
 
   const hover = ({ hovered, pressed }: HoverableState) =>
     hovered || pressed ? { backgroundColor: colors.surface2 } : null;
-  const muted = { color: colors.foregroundMuted, fontSize: fsSm };
 
-  if (!query.data) {
-    if (!query.isError) {
-      return (
-        <View style={{ flex: 1, backgroundColor: colors.surface0, alignItems: "center", justifyContent: "center" }}>
-          <Loading />
-        </View>
-      );
-    }
-    return (
-      <View style={{ flex: 1, backgroundColor: colors.surface0, padding: pad, gap: 8, alignItems: "flex-start" }}>
-        <Text style={{ color: colors.statusDanger, fontSize: fsSm }}>
-          Could not read the repositories: {errorText(query.error)}
-        </Text>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => void query.refetch()}
-          style={(state: HoverableState) => [
-            { borderRadius: 4, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, paddingVertical: 5 },
-            hover(state),
-          ]}
-        >
-          <Text style={{ color: colors.foreground, fontSize: fsSm }}>Retry</Text>
-        </Pressable>
-      </View>
-    );
-  }
-  if (repos.length === 0) {
-    return (
-      <View style={{ flex: 1, backgroundColor: colors.surface0, padding: pad, gap: 6 }}>
-        <Text style={{ color: colors.foreground, fontSize: fsBase, fontWeight: "600" }}>Not a multi-repo workspace</Text>
-        <Text style={muted}>
-          This panel lists the repositories inside a workspace folder. For a workspace that is one repository, use
-          Changes in the Explorer.
-        </Text>
-      </View>
-    );
-  }
+  if (!query.data && !query.isError) return null;
+  if (query.data && repos.length === 0) return null;
 
   const changed = repos.filter(isChanged);
   const unchanged = repos.filter((r) => !isChanged(r));
@@ -244,7 +234,6 @@ export function ReposPanel({ workspaceId, theme, layout }: PluginWorkspacePanelP
 
   const renderMeta = (repo: RepoState) => {
     const parts: ReactNode[] = [];
-    if (repo.files.length > 0) parts.push(plural(repo.files.length, "file"));
     // Outside a composed workspace the base is the remote, so every commit counted is unpushed.
     if (!composed && repo.ahead > 0) parts.push(plural(repo.ahead, "unpushed commit"));
     if (composed && repo.ahead > 0) parts.push(plural(repo.ahead, "commit"));
@@ -260,17 +249,20 @@ export function ReposPanel({ workspaceId, theme, layout }: PluginWorkspacePanelP
       if (!repo.upstream) parts.push("not pushed");
       else parts.push(repo.unpushed ? `${repo.unpushed} unpushed` : "pushed");
     }
-    const branch = repo.pinned
-      ? `pinned ${repo.head.slice(0, 8)}`
-      : (repo.branch ?? `detached at ${repo.baseRef}`);
+    // A detached HEAD is the normal state of a fresh worktree, so it is only worth a word once commits sit on it.
+    if (!repo.branch && !repo.pinned && repo.ahead > 0) parts.push("no branch");
+    const branch = repo.pinned ? `pinned ${repo.head.slice(0, 8)}` : repo.branch;
+    if (!branch && parts.length === 0) return null;
     return (
       <View style={{ gap: 3 }}>
-        <View ref={tip(branch)} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-          <Icon name={repo.pinned ? "Lock" : "GitBranch"} size={11} color={colors.foregroundMuted} />
-          <Text numberOfLines={1} style={{ flexShrink: 1, color: repo.branch ? colors.foreground : colors.foregroundMuted, fontSize: fsXs }}>
-            {branch}
-          </Text>
-        </View>
+        {branch ? (
+          <View ref={tip(branch)} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+            <Icon name={repo.pinned ? "Lock" : "GitBranch"} size={11} color={colors.foregroundMuted} />
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: repo.branch ? colors.foreground : colors.foregroundMuted, fontSize: fsXs }}>
+              {branch}
+            </Text>
+          </View>
+        ) : null}
         {parts.length > 0 ? (
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 5, rowGap: 2 }}>
             {parts.map((part, index) => (
@@ -393,57 +385,66 @@ export function ReposPanel({ workspaceId, theme, layout }: PluginWorkspacePanelP
   };
 
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: colors.surface0 }}
+    <View
+      style={{ borderBottomColor: colors.border, borderBottomWidth: 1, paddingVertical: 10, gap: 4 }}
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
     >
-      <View style={{ paddingHorizontal: pad, paddingTop: 12, paddingBottom: 6, gap: 2 }}>
-        <Text style={{ color: colors.foreground, fontSize: fsBase, fontWeight: "600" }}>
-          {changed.length === 0
-            ? `No changes in ${plural(repos.length, "repo")}`
-            : `${changed.length} of ${plural(repos.length, "repo")} changed`}
-        </Text>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fsXs }}>
-          {composed
-            ? "This stream's work, compared with each repo's base branch."
-            : "Shared checkout: work that is not on the remote yet."}
-        </Text>
-        {query.isError ? (
-          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
-            <Text style={{ color: colors.statusWarning, fontSize: fsXs, flexShrink: 1 }}>
-              Could not refresh, so this may be out of date: {errorText(query.error)}
-            </Text>
-            <Text accessibilityRole="button" onPress={() => void query.refetch()} style={{ color: colors.foreground, fontSize: fsXs, fontWeight: "600" }}>
-              Retry
-            </Text>
-          </View>
-        ) : null}
-      </View>
-      {changed.map(renderRepo)}
-      {unchanged.length > 0 ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: showUnchanged }}
-          aria-expanded={showUnchanged}
-          onPress={() => setShowUnchanged((v) => !v)}
-          style={(state: HoverableState) => [
-            { flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 8, paddingLeft: pad - 4, paddingRight: pad,
-              borderTopColor: colors.border, borderTopWidth: changed.length > 0 ? 1 : 0, marginTop: changed.length > 0 ? 6 : 0 },
-            hover(state),
-          ]}
-        >
-          <Icon name={showUnchanged ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foregroundMuted, fontSize: fsXs, fontWeight: "600", textTransform: "uppercase", letterSpacing: 0.6 }}>
-            Unchanged ({unchanged.length})
-          </Text>
-          {activePrs > 0 && !showUnchanged ? (
-            <Text style={{ color: colors.foreground, fontSize: fsXs }}>· {plural(activePrs, "open PR")}</Text>
+      <SectionHeader
+        title={changed.length > 0 ? `Repos (${changed.length} changed)` : "Repos"}
+        open={open}
+        onToggle={onToggle}
+        theme={theme}
+        pad={pad}
+        action={
+          <Pressable
+            ref={tip("Refresh, and add repositories cloned into the project folder since")}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh repositories"
+            accessibilityState={{ busy: refreshing, disabled: refreshing }}
+            disabled={refreshing}
+            onPress={() => void refresh()}
+            style={(state: HoverableState) => [{ padding: 4, borderRadius: 4, opacity: refreshing ? 0.4 : 1 }, hover(state)]}
+          >
+            <Icon name="RefreshCw" size={12} color={colors.foregroundMuted} />
+          </Pressable>
+        }
+      />
+      {open ? (
+        <>
+          {query.isError ? (
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, paddingHorizontal: pad }}>
+              <Text style={{ color: colors.statusWarning, fontSize: fsXs, flexShrink: 1 }}>
+                {query.data ? "Could not refresh, so this may be out of date" : "Could not read the repositories"}:{" "}
+                {errorText(query.error)}
+              </Text>
+              <Text accessibilityRole="button" onPress={() => void query.refetch()} style={{ color: colors.foreground, fontSize: fsXs, fontWeight: "600" }}>
+                Retry
+              </Text>
+            </View>
           ) : null}
-        </Pressable>
+          {changed.map(renderRepo)}
+          {unchanged.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showUnchanged }}
+              aria-expanded={showUnchanged}
+              onPress={() => setShowUnchanged((v) => !v)}
+              style={(state: HoverableState) => [
+                { flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 6, paddingLeft: pad - 4, paddingRight: pad },
+                hover(state),
+              ]}
+            >
+              <Icon name={showUnchanged ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
+              <Text style={{ color: colors.foregroundMuted, fontSize: fsXs }}>{unchanged.length} unchanged</Text>
+              {activePrs > 0 && !showUnchanged ? (
+                <Text style={{ color: colors.foreground, fontSize: fsXs }}>· {plural(activePrs, "open PR")}</Text>
+              ) : null}
+            </Pressable>
+          ) : null}
+          {showUnchanged ? unchanged.map(renderRepo) : null}
+        </>
       ) : null}
-      {showUnchanged ? unchanged.map(renderRepo) : null}
-      <View style={{ height: 16 }} />
-    </ScrollView>
+    </View>
   );
 }
 
@@ -676,11 +677,11 @@ export function RepoDiffPanel({ workspaceId, params, theme, layout, tab }: Plugi
       >
         <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 10, rowGap: 4, paddingVertical: 4 }}>
           <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fsSm, fontWeight: "600" }}>{name}</Text>
-          {state ? (
-            <View ref={tip(state.branch ?? "detached")} style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}>
+          {state && (state.branch || state.pinned) ? (
+            <View ref={tip(state.branch ?? "pinned")} style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}>
               <Icon name={state.pinned ? "Lock" : "GitBranch"} size={11} color={colors.foregroundMuted} />
               <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foregroundMuted, fontSize: fsXs }}>
-                {state.branch ?? "detached"}
+                {state.branch ?? "pinned"}
               </Text>
             </View>
           ) : null}

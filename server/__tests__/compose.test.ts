@@ -4,7 +4,14 @@ import { existsSync, lstatSync } from "node:fs";
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { composeWorkspace, composedStatus, decomposeWorkspace, detectProjectLayout } from "../compose";
+import {
+  composeWorkspace,
+  composedStatus,
+  decomposeWorkspace,
+  detectProjectLayout,
+  readManifest,
+  syncComposedWorkspace,
+} from "../compose";
 import { runGit } from "../git";
 
 const tempDirs: string[] = [];
@@ -86,6 +93,45 @@ describe("composed workspaces", () => {
     assert.equal(second?.directoryRemoved, true);
     assert.equal(existsSync(dest), false);
     assert.equal((await git(join(project, "api"), "worktree", "list")).split("\n").length, 1);
+  });
+
+  test("a refresh adds repositories cloned into the project folder later and leaves existing work alone", async () => {
+    const { project, dest } = await makePlainProject();
+    await mkdir(join(project, "tools"), { recursive: true });
+    await writeFile(join(project, "tools", "run.sh"), "#!/bin/sh\n", "utf8");
+    await composeWorkspace({ layout: await detectProjectLayout(project), dest, id: "one", fetch: false });
+    assert.equal(lstatSync(join(dest, "tools")).isSymbolicLink(), true);
+    await appendFile(join(dest, "api", "README.md"), "in progress\n", "utf8");
+
+    await makeRepo(join(project, "web"));
+    // A repository inside a folder that was linked whole when the workspace was made.
+    await makeRepo(join(project, "tools", "cli"));
+    await writeFile(join(project, ".env"), "TOKEN=1\n", "utf8");
+    // The workspace already has something where a new repository would go.
+    await makeRepo(join(project, "docs"));
+    await mkdir(join(dest, "docs"));
+
+    const report = await syncComposedWorkspace(dest, { fetch: false });
+
+    assert.deepEqual(report?.added, ["tools/cli", "web"]);
+    assert.deepEqual(report?.linked, [".env"]);
+    assert.deepEqual(report?.skipped.map((s) => s.rel), ["docs"]);
+    assert.equal(await git(join(dest, "web"), "rev-parse", "--show-toplevel"), join(dest, "web"));
+    assert.equal(await git(join(dest, "tools", "cli"), "rev-parse", "--show-toplevel"), join(dest, "tools", "cli"));
+    assert.equal(lstatSync(join(dest, "tools")).isSymbolicLink(), false);
+    assert.equal(existsSync(join(project, "tools", "run.sh")), true);
+    assert.equal(await readFile(join(dest, "api", "README.md"), "utf8"), "# repo\nin progress\n");
+    const manifest = await readManifest(dest);
+    assert.deepEqual(manifest?.repos.map((r) => r.rel), ["api", "libs-pinned", "repos/libs", "tools/cli", "web"]);
+    assert.deepEqual(manifest?.links.sort(), [".env", "AGENTS.md"]);
+
+    // Nothing new: a second refresh changes nothing, and teardown still removes every worktree.
+    assert.deepEqual(await syncComposedWorkspace(dest, { fetch: false }), { added: [], linked: [], skipped: report!.skipped });
+    await git(join(dest, "api"), "checkout", "-q", ".");
+    await rm(join(dest, "docs"), { recursive: true });
+    const torn = await decomposeWorkspace(dest);
+    assert.equal(torn?.directoryRemoved, true);
+    assert.equal((await git(join(project, "web"), "worktree", "list")).split("\n").length, 1);
   });
 
   test("a git root becomes the workspace root with nested repos inside it", async () => {

@@ -16,6 +16,7 @@ import {
   initStreamBriefRpc,
   formatStreamOutcome,
   listProjectsStreamsRpc,
+  refreshWorkspaceReposRpc,
   setStreamResolutionRpc,
   streamsSettings,
   syncWorkspaceStreamRpc,
@@ -28,6 +29,7 @@ import {
   detectProjectLayout,
   formatComposedPrompt,
   readManifest,
+  syncComposedWorkspace,
 } from "./server/compose";
 import { distillAgentThread } from "./server/distill";
 import { repoDiff, resolveRepoTargets, workspacePullRequests, workspaceRepoStates } from "./server/repos";
@@ -1058,6 +1060,16 @@ export default function contribute(server: PluginServerContext) {
     const targets = await repoTargetsFor(paseo, workspaceId);
     if (!targets) return { root: null, composed: false, repos: [] };
     return { root: targets.root, composed: targets.composed, repos: await workspaceRepoStates(targets) };
+  });
+
+  server.handle(refreshWorkspaceReposRpc, async ({ workspaceId }, { paseo }) => {
+    const info = await resolveWorkspaceInfo(paseo, workspaceId);
+    // Any other multi-repo directory is scanned on every read, so there is nothing to bring up to date.
+    const report = info?.cwd ? await syncComposedWorkspace(info.cwd) : null;
+    if (report && report.added.length + report.linked.length > 0) {
+      console.log(`[streams] refreshed ${info!.cwd}: added ${report.added.join(", ") || "no repos"}; linked ${report.linked.join(", ") || "nothing"}`);
+    }
+    return { added: report?.added ?? [], skipped: report?.skipped ?? [] };
   });
 
   server.handle(getWorkspacePullRequestsRpc, async ({ workspaceId }, { paseo }) => {
