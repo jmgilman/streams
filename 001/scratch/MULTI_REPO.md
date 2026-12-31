@@ -147,6 +147,12 @@ Rig: `scratch/paseo-fork-rig.sh fixture|run` (fork daemon :6792, fork web bundle
 - Seen on the way (plugin, not the fork): in a shared checkout, a repo with commits on a branch
   that was never pushed is listed under Unchanged.
 
+## Upstream ask (2026-12-30)
+
+Posted as getpaseo/paseo Discussion #15707 (Ideas): optional `root` param on the four git panels,
+with the patch as evidence. Text: `scratch/UPSTREAM_DISCUSSION.md`. Patch is public at
+`jmgilman/paseo` branch `spike/panel-root` (`89e6f019a`). No screenshots attached. No reply yet.
+
 ## Not done yet
 
 - Repos panel: commit/push/open-PR actions, sidebar badge, side-by-side diff, syntax colours.
