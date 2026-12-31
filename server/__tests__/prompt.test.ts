@@ -47,6 +47,56 @@ describe("buildStreamSystemPrompt", () => {
     assert.equal(prompt.includes("**t01** (Main Thread) [this tab]"), true);
     assert.equal(prompt.includes("`stream_checkpoint`"), true);
     assert.equal(prompt.includes("`stream_brief_update`"), true);
+    assert.equal(prompt.includes("`stream_set_resolution`"), true);
+  });
+
+  test("filters abandoned and superseded sibling streams from default prompt while keeping completed", () => {
+    const prompt = buildStreamSystemPrompt({
+      ...BASE_PARAMS,
+      currentAgentId: "agent_parent",
+      siblingStreams: [
+        {
+          number: 2,
+          workspaceId: "wks_2",
+          title: "Completed Auth",
+          status: "archived",
+          resolution: "completed",
+          supersededBy: null,
+          updatedAt: "2026-12-30T00:00:00.000Z",
+          briefExcerpt: "Shipped Ed25519",
+          threadCount: 1,
+          scratchCount: 0,
+        },
+        {
+          number: 3,
+          workspaceId: "wks_3",
+          title: "Dead Spike",
+          status: "archived",
+          resolution: "abandoned",
+          supersededBy: null,
+          updatedAt: "2026-12-30T00:00:00.000Z",
+          briefExcerpt: "Abandoned experiment",
+          threadCount: 1,
+          scratchCount: 0,
+        },
+        {
+          number: 4,
+          workspaceId: "wks_4",
+          title: "Old Plan",
+          status: "archived",
+          resolution: "superseded",
+          supersededBy: 2,
+          updatedAt: "2026-12-30T00:00:00.000Z",
+          briefExcerpt: "Replaced by #2",
+          threadCount: 1,
+          scratchCount: 0,
+        },
+      ],
+    });
+
+    assert.equal(prompt.includes("**#2** [completed] Completed Auth"), true);
+    assert.equal(prompt.includes("Dead Spike"), false);
+    assert.equal(prompt.includes("Old Plan"), false);
   });
 
   test("subagent gets parent thread notes, parent marker, and read-only tools", () => {
@@ -121,11 +171,12 @@ describe("createStreamTools", () => {
     onMutated: () => {},
   };
 
-  test("returns all 5 tools by default and 3 read-only tools when readOnly is true", () => {
+  test("returns all 6 tools by default and 3 read-only tools when readOnly is true", () => {
     const fullNames = createStreamTools(stubDeps).map((t) => t.name);
     assert.deepEqual(fullNames, [
       "stream_checkpoint",
       "stream_brief_update",
+      "stream_set_resolution",
       "stream_read_thread",
       "stream_inspect",
       "stream_search",

@@ -595,4 +595,86 @@ describe("Orphan branch git sync, guards, and offline collision resolution", () 
     assert.equal((await store.readThreadContent(storeDir, 1, "t2"))?.entry.number, 2);
     assert.equal((await store.readThreadContent(storeDir, 1, "prep"))?.entry.number, 1);
   });
+
+  test("stream resolution tagging persists, rejects self-superseding, and downranks stale hits in search", async () => {
+    const storeRoot = await makeTempDir("streams-res-");
+    const store = new StreamsStore(storeRoot);
+    const identity: ProjectIdentity = {
+      projectKey: "local/res-test",
+      storeSlug: "local--res-test",
+      displayName: "res-test",
+      repoRoot: "/tmp/res-test",
+      remoteUrl: null,
+    };
+    const branchName = "streams/tester";
+    const { storeDir } = await store.ensureProject(identity, branchName);
+
+    await store.updateBrief({
+      identity,
+      branchName,
+      workspaceId: "ws-old",
+      workspaceTitle: "Old Cache Spike",
+      content: "# Cache Spike\nTesting cache eviction architecture.",
+    });
+    await store.archiveWorkspace({ identity, workspaceId: "ws-old" });
+
+    await store.updateBrief({
+      identity,
+      branchName,
+      workspaceId: "ws-good",
+      workspaceTitle: "Shipped Cache",
+      content: "# Cache\nTesting cache eviction architecture.",
+    });
+    await store.archiveWorkspace({ identity, workspaceId: "ws-good" });
+
+    // Reject self-superseding.
+    await assert.rejects(
+      () =>
+        store.setStreamResolution({
+          storeDir,
+          streamNumber: 1,
+          resolution: "superseded",
+          supersededBy: 1,
+        }),
+      /cannot supersede itself/,
+    );
+
+    const markedOld = await store.setStreamResolution({
+      storeDir,
+      streamNumber: 1,
+      resolution: "superseded",
+      supersededBy: 2,
+      note: "Replaced by production implementation",
+    });
+    assert.equal(markedOld?.resolution, "superseded");
+    assert.equal(markedOld?.supersededBy, 2);
+    assert.equal(markedOld?.status, "archived");
+
+    const markedGood = await store.setStreamResolution({
+      storeDir,
+      streamNumber: 2,
+      resolution: "completed",
+    });
+    assert.equal(markedGood?.resolution, "completed");
+    assert.equal(markedGood?.supersededBy, null);
+
+    // Search returns both, but completed stream #2 outranks superseded stream #1.
+    const hits = await store.searchStreams(storeDir, "cache eviction");
+    assert.equal(hits.length, 2);
+    assert.equal(hits[0].streamNumber, 2);
+    assert.equal(hits[0].streamResolution, "completed");
+    assert.equal(hits[1].streamNumber, 1);
+    assert.equal(hits[1].streamResolution, "superseded");
+    assert.equal(hits[1].supersededBy, 2);
+
+    // Clearing resolution resets both resolution and supersededBy.
+    const cleared = await store.setStreamResolution({
+      storeDir,
+      streamNumber: 1,
+      resolution: null,
+    });
+    assert.equal(cleared?.resolution, null);
+    assert.equal(cleared?.supersededBy, null);
+    assert.equal(cleared?.resolutionNote, null);
+  });
 });

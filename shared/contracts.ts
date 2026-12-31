@@ -25,11 +25,30 @@ export type ThreadReachability = z.output<typeof ThreadReachabilitySchema>;
 export const StreamStatusSchema = z.enum(["active", "archived"]);
 export type StreamStatus = z.output<typeof StreamStatusSchema>;
 
+export const StreamResolutionSchema = z.enum(["completed", "abandoned", "superseded"]);
+export type StreamResolution = z.output<typeof StreamResolutionSchema>;
+
+export function formatStreamOutcome(
+  status: StreamStatus,
+  resolution?: StreamResolution | null,
+  supersededBy?: number | null,
+): string {
+  if (resolution === "superseded") {
+    return supersededBy ? `superseded by #${supersededBy}` : "superseded";
+  }
+  if (resolution === "completed") return "completed";
+  if (resolution === "abandoned") return "abandoned";
+  return status;
+}
+
 export const StreamMetaSchema = z.object({
   number: z.number().int().positive(),
   workspaceId: z.string(),
   title: z.string(),
   status: StreamStatusSchema,
+  resolution: StreamResolutionSchema.nullable().optional(),
+  supersededBy: z.number().int().positive().nullable().optional(),
+  resolutionNote: z.string().nullable().optional(),
   originHost: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -66,6 +85,8 @@ export const StreamSummarySchema = z.object({
   workspaceId: z.string(),
   title: z.string(),
   status: StreamStatusSchema,
+  resolution: StreamResolutionSchema.nullable().optional(),
+  supersededBy: z.number().int().positive().nullable().optional(),
   updatedAt: z.string(),
   briefExcerpt: z.string(),
   threadCount: z.number().int().nonnegative(),
@@ -175,6 +196,20 @@ export const syncWorkspaceStreamRpc = defineRpc({
   output: z.object({
     status: z.enum(["synced", "local-only", "clean", "blocked", "error"]),
     message: z.string(),
+  }),
+});
+
+export const setStreamResolutionRpc = defineRpc({
+  name: "streams.set-resolution",
+  input: z.object({
+    projectKey: z.string().min(1),
+    streamNumber: z.number().int().positive(),
+    resolution: StreamResolutionSchema.nullable(),
+    supersededBy: z.number().int().positive().nullable().optional(),
+    note: z.string().nullable().optional(),
+  }),
+  output: z.object({
+    stream: StreamMetaSchema,
   }),
 });
 

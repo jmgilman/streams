@@ -1,5 +1,6 @@
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import { StreamResolutionSchema, formatStreamOutcome } from "../shared/contracts";
 import type { ProjectIdentity } from "./git";
 import type { LiveAgentIndex, StreamsStore } from "./store";
 
@@ -94,6 +95,82 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
     },
   });
 
+  const setResolutionTool = defineAgentTool({
+    name: "stream_set_resolution",
+    title: "Set Stream Outcome",
+    description:
+      "Tag a stream's outcome (completed, abandoned, superseded, or null to clear) without altering its Paseo workspace status. Use when finishing, pivoting, or abandoning work so future agents do not treat obsolete streams as current truth.",
+    input: z.object({
+      resolution: StreamResolutionSchema.nullable().describe(
+        "Outcome tag: 'completed', 'abandoned', 'superseded', or null to clear.",
+      ),
+      streamNumber: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe("Optional stream number; defaults to the current stream."),
+      supersededBy: z
+        .number()
+        .int()
+        .positive()
+        .nullable()
+        .optional()
+        .describe("Stream number that replaces this stream (used when resolution is 'superseded')."),
+      note: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("Optional short one-line reason for the outcome."),
+    }),
+    async execute(input) {
+      const storeDir = store.projectStoreDir(identity.storeSlug);
+      let targetStreamNumber = input.streamNumber;
+      if (!targetStreamNumber) {
+        const [workspaceTitle, branchName] = await Promise.all([
+          getWorkspaceTitle(),
+          getBranchName(),
+        ]);
+        const materialized = await store.materializeStream({
+          identity,
+          branchName,
+          workspaceId,
+          title: workspaceTitle,
+        });
+        targetStreamNumber = materialized.number;
+      }
+
+      let updated;
+      try {
+        updated = await store.setStreamResolution({
+          storeDir,
+          streamNumber: targetStreamNumber,
+          resolution: input.resolution,
+          supersededBy: input.supersededBy,
+          note: input.note,
+        });
+      } catch (err) {
+        return {
+          text: err instanceof Error ? err.message : String(err),
+          isError: true,
+        };
+      }
+      if (!updated) {
+        return {
+          text: `Stream #${targetStreamNumber} not found in ${identity.displayName}.`,
+          isError: true,
+        };
+      }
+
+      const label = formatStreamOutcome(updated.status, updated.resolution, updated.supersededBy);
+      onMutated(updated.workspaceId, `resolution s${updated.number} (${label})`);
+      return {
+        text: `Stream #${updated.number} (${updated.title}) marked as ${label}.`,
+        structuredContent: { stream: updated },
+      };
+    },
+  });
+
   const readThreadTool = defineAgentTool({
     name: "stream_read_thread",
     title: "Read Thread Notes",
@@ -161,16 +238,30 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
         return { text: `Stream #${input.streamNumber} not found in ${identity.displayName}.`, isError: true };
       }
 
+      const outcomeLabel = formatStreamOutcome(
+        detail.stream.status,
+        detail.stream.resolution,
+        detail.stream.supersededBy,
+      );
+      const statusBadge =
+        detail.stream.resolution && detail.stream.status === "archived"
+          ? `${detail.stream.status} · ${outcomeLabel}`
+          : outcomeLabel;
       const lines: string[] = [
-        `# Stream #${detail.stream.number}: ${detail.stream.title} [${detail.stream.status}]`,
+        `# Stream #${detail.stream.number}: ${detail.stream.title} [${statusBadge}]`,
         `Updated: ${detail.stream.updatedAt}`,
         `Scratch dir: ${detail.scratchDir}`,
+      ];
+      if (detail.stream.resolutionNote) {
+        lines.push(`Outcome note: ${detail.stream.resolutionNote}`);
+      }
+      lines.push(
         "",
         "## Brief",
         detail.brief.trim() || "(empty)",
         "",
         "## Threads",
-      ];
+      );
       if (detail.threads.length === 0) {
         lines.push("- (none)");
       } else {
@@ -211,10 +302,14 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
       if (hits.length === 0) {
         return { text: `No stream matches for "${input.query}" in ${identity.displayName}.` };
       }
-      const lines = hits.map(
-        (h) =>
-          `- **Stream #${h.streamNumber}** [${h.streamStatus}] (${h.streamTitle}) · ${h.kind}: \`${h.name}\` (${h.updatedAt.slice(0, 10)})\n  ${h.snippet}`,
-      );
+      const lines = hits.map((h) => {
+        const outcome = formatStreamOutcome(h.streamStatus, h.streamResolution, h.supersededBy);
+        const badge =
+          h.streamResolution && h.streamStatus === "archived"
+            ? `${h.streamStatus} · ${outcome}`
+            : outcome;
+        return `- **Stream #${h.streamNumber}** [${badge}] (${h.streamTitle}) · ${h.kind}: \`${h.name}\` (${h.updatedAt.slice(0, 10)})\n  ${h.snippet}`;
+      });
       return {
         text: lines.join("\n"),
         structuredContent: { hits },
@@ -225,5 +320,12 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
   if (readOnly) {
     return [readThreadTool, inspectStreamTool, searchStreamsTool];
   }
-  return [checkpointTool, briefUpdateTool, readThreadTool, inspectStreamTool, searchStreamsTool];
+  return [
+    checkpointTool,
+    briefUpdateTool,
+    setResolutionTool,
+    readThreadTool,
+    inspectStreamTool,
+    searchStreamsTool,
+  ];
 }

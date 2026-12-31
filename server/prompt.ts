@@ -1,4 +1,10 @@
-import type { ScratchFile, StreamMeta, StreamSummary, ThreadEntry } from "../shared/contracts";
+import {
+  formatStreamOutcome,
+  type ScratchFile,
+  type StreamMeta,
+  type StreamSummary,
+  type ThreadEntry,
+} from "../shared/contracts";
 
 const MAX_BRIEF_LINES = 60;
 const MAX_PARENT_THREAD_LINES = 120;
@@ -45,8 +51,12 @@ export function buildStreamSystemPrompt(params: {
   const isSubagent = parentThread !== null;
 
   const lines: string[] = [];
+  const streamOutcomeTag =
+    stream?.resolution
+      ? ` [${formatStreamOutcome(stream.status, stream.resolution, stream.supersededBy)}]`
+      : "";
   const header = stream
-    ? `# Streams Context — Stream #${stream.number}: ${stream.title} (${projectName})`
+    ? `# Streams Context — Stream #${stream.number}: ${stream.title}${streamOutcomeTag} (${projectName})`
     : `# Streams Context — ${workspaceTitle} (${projectName}, pending first artifact)`;
   lines.push(header);
   lines.push("");
@@ -164,14 +174,20 @@ export function buildStreamSystemPrompt(params: {
   }
 
   const otherStreams = siblingStreams
-    .filter((s) => !stream || s.number !== stream.number)
+    .filter(
+      (s) =>
+        (!stream || s.number !== stream.number) &&
+        s.resolution !== "abandoned" &&
+        s.resolution !== "superseded",
+    )
     .slice(0, MAX_SIBLING_STREAMS);
   if (otherStreams.length > 0) {
     lines.push("");
     lines.push("## Other Streams in This Project");
     for (const s of otherStreams) {
       const excerpt = s.briefExcerpt ? ` — ${s.briefExcerpt}` : "";
-      lines.push(`- **#${s.number}** [${s.status}] ${s.title}${excerpt}`);
+      const badge = formatStreamOutcome(s.status, s.resolution, s.supersededBy);
+      lines.push(`- **#${s.number}** [${badge}] ${s.title}${excerpt}`);
     }
   }
 
@@ -179,7 +195,7 @@ export function buildStreamSystemPrompt(params: {
   lines.push(
     isSubagent
       ? "Tools (read-only for subagents): `stream_read_thread` (read any thread's notes), `stream_inspect` (inspect another stream `#N`), `stream_search` (search active & archived streams in this project)."
-      : "Tools: `stream_checkpoint` (record/update this thread's continuation notes), `stream_brief_update` (update this stream's current brief), `stream_read_thread` (read any thread's notes), `stream_inspect` (inspect another stream `#N`), `stream_search` (search active & archived streams in this project).",
+      : "Tools: `stream_checkpoint` (record/update this thread's continuation notes), `stream_brief_update` (update this stream's current brief), `stream_set_resolution` (mark a stream completed/abandoned/superseded), `stream_read_thread` (read any thread's notes), `stream_inspect` (inspect another stream `#N`), `stream_search` (search active & archived streams in this project).",
   );
 
   return lines.join("\n");

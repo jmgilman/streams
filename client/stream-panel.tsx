@@ -12,14 +12,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, type PressableStateCallbackType, Text, View } from "react-native";
 import {
   type ScratchFile,
+  type StreamResolution,
   type ThreadReachability,
   createScratchFileRpc,
   getWorkspaceStreamRpc,
   initStreamBriefRpc,
+  setStreamResolutionRpc,
   streamsSettings,
   syncWorkspaceStreamRpc,
   watchWorkspaceStreamSub,
 } from "../shared/contracts";
+import {
+  ResolutionDrawer,
+  ResolutionTriggerPill,
+  StreamOutcomeBadge,
+} from "./resolution-picker";
 
 type HoverableState = PressableStateCallbackType & { hovered?: boolean };
 
@@ -196,6 +203,7 @@ export function StreamPanel({
   const getStream = useRpc(getWorkspaceStreamRpc);
   const createScratch = useRpc(createScratchFileRpc);
   const initBrief = useRpc(initStreamBriefRpc);
+  const setResolution = useRpc(setStreamResolutionRpc);
   const syncStream = useRpc(syncWorkspaceStreamRpc);
 
   const workspaceIdRef = useRef(workspaceId);
@@ -206,6 +214,7 @@ export function StreamPanel({
   const [briefExpanded, setBriefExpanded] = useState(false);
   const [briefNaturalHeight, setBriefNaturalHeight] = useState(0);
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, true>>({});
+  const [resolutionOpen, setResolutionOpen] = useState(false);
 
   const query = useQuery({
     queryKey: ["streams", "workspace", workspaceId],
@@ -222,6 +231,7 @@ export function StreamPanel({
     setBriefExpanded(false);
     setBriefNaturalHeight(0);
     setCollapsedDirs({});
+    setResolutionOpen(false);
   }, [workspaceId]);
 
   const createFileMutation = useMutation({
@@ -271,6 +281,22 @@ export function StreamPanel({
       toast.show(res.message, {
         variant: res.status === "blocked" || res.status === "error" ? "warning" : "success",
       });
+    },
+    onError: (err) => {
+      toast.show(err instanceof Error ? err.message : String(err), { variant: "error" });
+    },
+  });
+
+  const resolutionMutation = useMutation({
+    mutationFn: async (next: {
+      projectKey: string;
+      streamNumber: number;
+      resolution: StreamResolution | null;
+      supersededBy?: number | null;
+    }) => setResolution(next),
+    onSuccess: () => {
+      setResolutionOpen(false);
+      void query.refetch();
     },
     onError: (err) => {
       toast.show(err instanceof Error ? err.message : String(err), { variant: "error" });
@@ -733,15 +759,51 @@ export function StreamPanel({
             </Pressable>
           ) : null}
         </View>
-        <View style={styles.metaRow}>
-          <Text style={[styles.metaLine, { flexShrink: 1 }]} numberOfLines={1}>
-            {data.projectName}
-          </Text>
-          <Text style={styles.metaLine}>·</Text>
-          <Text style={[styles.metaLine, { flexShrink: 0 }]} numberOfLines={1}>
-            {data.gitBranch ?? "local-only"}
-          </Text>
+        <View style={[styles.metaRow, { justifyContent: "space-between", gap: 6 }]}>
+          <View style={[styles.metaRow, { flex: 1 }]}>
+            <Text style={[styles.metaLine, { flexShrink: 1 }]} numberOfLines={1}>
+              {data.projectName}
+            </Text>
+            <Text style={styles.metaLine}>·</Text>
+            <Text style={[styles.metaLine, { flexShrink: 0 }]} numberOfLines={1}>
+              {data.gitBranch ?? "local-only"}
+            </Text>
+          </View>
+          {data.materialized && data.stream && data.projectKey ? (
+            <ResolutionTriggerPill
+              status={data.stream.status}
+              resolution={data.stream.resolution}
+              supersededBy={data.stream.supersededBy}
+              open={resolutionOpen}
+              pending={resolutionMutation.isPending}
+              colors={colors}
+              fontSize={fsXs}
+              onPress={() => setResolutionOpen((v) => !v)}
+            />
+          ) : null}
         </View>
+        {resolutionOpen && data.materialized && data.stream && data.projectKey ? (
+          <ResolutionDrawer
+            streamNumber={data.stream.number}
+            status={data.stream.status}
+            resolution={data.stream.resolution}
+            supersededBy={data.stream.supersededBy}
+            siblingStreams={otherStreams}
+            pending={resolutionMutation.isPending}
+            colors={colors}
+            fsXs={fsXs}
+            fsSm={fsSm}
+            onSave={(next) =>
+              resolutionMutation.mutate({
+                projectKey: data.projectKey!,
+                streamNumber: data.stream!.number,
+                resolution: next.resolution,
+                supersededBy: next.supersededBy,
+              })
+            }
+            onClose={() => setResolutionOpen(false)}
+          />
+        ) : null}
         {data.lastSyncWarning ? (
           <View style={styles.warningBanner}>
             <View style={styles.warningRow}>
@@ -1139,37 +1201,47 @@ export function StreamPanel({
             <Text style={styles.muted}>No other streams in {data.projectName} yet.</Text>
           ) : (
             <View style={{ gap: 2 }}>
-              {otherStreams.slice(0, 6).map((s) => (
-                <Pressable
-                  key={s.number}
-                  accessibilityRole="button"
-                  style={({ hovered, pressed }: HoverableState) => [
-                    styles.listRow,
-                    hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-                  ]}
-                  onPress={() =>
-                    openScreen({
-                      screenId: "streams",
-                      params: {
-                        projectKey: data.projectKey ?? "",
-                        streamNumber: String(s.number),
-                      },
-                    })
-                  }
-                >
-                  <View style={styles.rowMain}>
-                    <Text style={styles.rowTitle} numberOfLines={1}>
-                      #{String(s.number).padStart(3, "0")} · {s.title}
-                    </Text>
-                    {s.briefExcerpt ? (
-                      <Text style={styles.rowSub} numberOfLines={1}>
-                        {s.briefExcerpt}
+              {otherStreams.slice(0, 6).map((s) => {
+                const isStale = s.resolution === "abandoned" || s.resolution === "superseded";
+                return (
+                  <Pressable
+                    key={s.number}
+                    accessibilityRole="button"
+                    style={({ hovered, pressed }: HoverableState) => [
+                      styles.listRow,
+                      isStale ? { opacity: 0.7 } : null,
+                      hovered || pressed ? { backgroundColor: colors.surface2, opacity: 1 } : null,
+                    ]}
+                    onPress={() =>
+                      openScreen({
+                        screenId: "streams",
+                        params: {
+                          projectKey: data.projectKey ?? "",
+                          streamNumber: String(s.number),
+                        },
+                      })
+                    }
+                  >
+                    <View style={styles.rowMain}>
+                      <Text style={styles.rowTitle} numberOfLines={1}>
+                        #{String(s.number).padStart(3, "0")} · {s.title}
                       </Text>
-                    ) : null}
-                  </View>
-                  <Text style={[styles.treeMeta, { flexShrink: 0 }]}>{s.status}</Text>
-                </Pressable>
-              ))}
+                      {s.briefExcerpt ? (
+                        <Text style={styles.rowSub} numberOfLines={1}>
+                          {s.briefExcerpt}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <StreamOutcomeBadge
+                      status={s.status}
+                      resolution={s.resolution}
+                      supersededBy={s.supersededBy}
+                      colors={colors}
+                      fontSize={fsXs}
+                    />
+                  </Pressable>
+                );
+              })}
               {otherStreams.length > 6 ? (
                 <Pressable
                   accessibilityRole="button"

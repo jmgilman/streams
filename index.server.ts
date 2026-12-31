@@ -10,7 +10,9 @@ import {
   getStreamDetailRpc,
   getWorkspaceStreamRpc,
   initStreamBriefRpc,
+  formatStreamOutcome,
   listProjectsStreamsRpc,
+  setStreamResolutionRpc,
   streamsSettings,
   syncWorkspaceStreamRpc,
   watchWorkspaceStreamSub,
@@ -851,11 +853,13 @@ export default function contribute(server: PluginServerContext) {
         streams = streams.filter((s) => {
           const numStr = String(s.number);
           const paddedNum = numStr.padStart(3, "0");
+          const outcome = formatStreamOutcome(s.status, s.resolution, s.supersededBy).toLowerCase();
           return (
             (strippedZeros.length > 0 && numStr.includes(strippedZeros)) ||
             (strippedHash.length > 0 && paddedNum.includes(strippedHash)) ||
             s.title.toLowerCase().includes(needle) ||
-            s.briefExcerpt.toLowerCase().includes(needle)
+            s.briefExcerpt.toLowerCase().includes(needle) ||
+            outcome.includes(needle)
           );
         });
       }
@@ -918,6 +922,31 @@ export default function contribute(server: PluginServerContext) {
     notifyWorkspace(workspaceId);
     scheduleProjectSync(identity, workspaceId, `init brief s${stream.number}`);
     return { briefPath: brief.path, streamNumber: stream.number };
+  });
+
+  server.handle(setStreamResolutionRpc, async (input, { paseo }) => {
+    await settingsReady;
+    const projList = await paseo.projects.list();
+    for (const proj of projList.projects) {
+      const identity = await getIdentity(proj.projectRootPath, proj.projectDisplayName);
+      if (identity.projectKey !== input.projectKey) continue;
+      const storeDir = store.projectStoreDir(identity.storeSlug);
+      const updated = await store.setStreamResolution({
+        storeDir,
+        streamNumber: input.streamNumber,
+        resolution: input.resolution,
+        supersededBy: input.supersededBy,
+        note: input.note,
+      });
+      if (!updated) {
+        throw new Error(`Stream #${input.streamNumber} not found in ${identity.displayName}.`);
+      }
+      const label = formatStreamOutcome(updated.status, updated.resolution, updated.supersededBy);
+      notifyWorkspace(updated.workspaceId);
+      scheduleProjectSync(identity, updated.workspaceId, `resolution s${updated.number} (${label})`);
+      return { stream: updated };
+    }
+    throw new Error(`Project ${input.projectKey} not found.`);
   });
 
   server.handle(syncWorkspaceStreamRpc, async ({ workspaceId }, { paseo }) => {

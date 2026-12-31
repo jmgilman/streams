@@ -17,6 +17,7 @@ import type {
   ScratchFile,
   StreamDetail,
   StreamMeta,
+  StreamResolution,
   StreamSummary,
   ThreadEntry,
   ThreadReachability,
@@ -42,6 +43,8 @@ export interface SearchHit {
   streamNumber: number;
   streamTitle: string;
   streamStatus: "active" | "archived";
+  streamResolution: StreamResolution | null;
+  supersededBy: number | null;
   updatedAt: string;
   kind: "brief" | "thread" | "scratch";
   name: string;
@@ -431,6 +434,40 @@ export class StreamsStore {
     });
   }
 
+  async setStreamResolution(params: {
+    storeDir: string;
+    streamNumber: number;
+    resolution: StreamResolution | null;
+    supersededBy?: number | null;
+    note?: string | null;
+  }): Promise<StreamMeta | null> {
+    if (params.resolution === "superseded" && params.supersededBy === params.streamNumber) {
+      throw new Error(`Stream #${params.streamNumber} cannot supersede itself.`);
+    }
+    return this.withProjectLock(params.storeDir, async () => {
+      const existing = await this.findStreamByNumber(params.storeDir, params.streamNumber);
+      if (!existing) return null;
+
+      existing.resolution = params.resolution;
+      existing.supersededBy =
+        params.resolution === "superseded" ? (params.supersededBy ?? null) : null;
+      if (params.note !== undefined) {
+        const trimmed = params.note?.trim() ?? "";
+        existing.resolutionNote = trimmed || null;
+      } else if (params.resolution === null) {
+        existing.resolutionNote = null;
+      }
+      existing.updatedAt = new Date().toISOString();
+
+      await writeFile(
+        join(params.storeDir, formatStreamDir(existing.number), "stream.json"),
+        `${JSON.stringify(existing, null, 2)}\n`,
+        "utf8",
+      );
+      return existing;
+    });
+  }
+
   async readBrief(storeDir: string, streamNumber: number): Promise<{ content: string; path: string }> {
     const path = join(storeDir, formatStreamDir(streamNumber), "brief.md");
     if (!existsSync(path)) return { content: "", path };
@@ -774,6 +811,8 @@ export class StreamsStore {
         workspaceId: s.workspaceId,
         title: s.title,
         status: s.status,
+        resolution: s.resolution ?? null,
+        supersededBy: s.supersededBy ?? null,
         updatedAt: s.updatedAt,
         briefExcerpt: briefExcerpt(content),
         threadCount,
@@ -830,7 +869,10 @@ export class StreamsStore {
     for (const s of streams) {
       if (!includeArchived && s.status === "archived") continue;
       const dir = join(storeDir, formatStreamDir(s.number));
-      const recencyBoost = s.status === "active" ? 2 : 0;
+      const resolution = s.resolution ?? null;
+      const supersededBy = s.supersededBy ?? null;
+      const isStale = resolution === "abandoned" || resolution === "superseded";
+      const statusBoost = isStale ? -4 : s.status === "active" ? 2 : 0;
 
       const { content: brief, path: briefPath } = await this.readBrief(storeDir, s.number);
       const briefScore = matchScore(`${s.title}\n${brief}`, terms);
@@ -839,12 +881,14 @@ export class StreamsStore {
           streamNumber: s.number,
           streamTitle: s.title,
           streamStatus: s.status,
+          streamResolution: resolution,
+          supersededBy,
           updatedAt: s.updatedAt,
           kind: "brief",
           name: "brief.md",
           filePath: briefPath,
           snippet: extractSnippet(brief || s.title, terms),
-          score: briefScore + recencyBoost + 2,
+          score: briefScore + statusBoost + 2,
         });
       }
 
@@ -864,12 +908,14 @@ export class StreamsStore {
               streamNumber: s.number,
               streamTitle: s.title,
               streamStatus: s.status,
+              streamResolution: resolution,
+              supersededBy,
               updatedAt: parsed.updatedAt,
               kind: "thread",
               name: `t${String(parsed.number).padStart(2, "0")} ${parsed.title}`,
               filePath,
               snippet: extractSnippet(parsed.body || parsed.summary || parsed.title, terms),
-              score: score + recencyBoost + 1,
+              score: score + statusBoost + 1,
             });
           }
         }
@@ -892,12 +938,14 @@ export class StreamsStore {
             streamNumber: s.number,
             streamTitle: s.title,
             streamStatus: s.status,
+            streamResolution: resolution,
+            supersededBy,
             updatedAt: file.modifiedAt,
             kind: "scratch",
             name: file.relPath,
             filePath: file.absPath,
             snippet: extractSnippet(text, terms),
-            score: score + recencyBoost,
+            score: score + statusBoost,
           });
         }
       }

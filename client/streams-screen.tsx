@@ -14,17 +14,48 @@ import {
   copyText,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, type PressableStateCallbackType, Text, View } from "react-native";
 import {
   type ProjectStreamsOverview,
+  type StreamResolution,
+  type StreamSummary,
   getStreamDetailRpc,
   listProjectsStreamsRpc,
+  setStreamResolutionRpc,
   streamsSettings,
 } from "../shared/contracts";
+import {
+  ResolutionDrawer,
+  ResolutionTriggerPill,
+  StreamOutcomeBadge,
+} from "./resolution-picker";
 
 type HoverableState = PressableStateCallbackType & { hovered?: boolean };
+type OutcomeFilter = "all" | "active" | "archived" | "completed" | "abandoned" | "superseded";
+
+const OUTCOME_FILTERS: Array<{ id: OutcomeFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "active", label: "Active" },
+  { id: "archived", label: "Archived" },
+  { id: "completed", label: "Completed" },
+  { id: "abandoned", label: "Abandoned" },
+  { id: "superseded", label: "Superseded" },
+];
+
+function matchesOutcomeFilter(stream: StreamSummary, filter: OutcomeFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "active") {
+    return (
+      stream.status === "active" &&
+      stream.resolution !== "abandoned" &&
+      stream.resolution !== "superseded"
+    );
+  }
+  if (filter === "archived") return stream.status === "archived";
+  return stream.resolution === filter;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -47,6 +78,7 @@ function parseSelectedParams(
 
 export function StreamsScreen({ theme, layout, params, navigation, openScreen }: PluginScreenProps) {
   const { colors } = theme;
+  const fsXs = Math.max(10, (theme.fontSize?.sm ?? 12) - 1);
   const fsSm = theme.fontSize?.sm ?? 12;
   const fsBase = theme.fontSize?.base ?? 13;
   const fsLg = theme.fontSize?.lg ?? 15;
@@ -54,6 +86,7 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
 
   const listProjects = useRpc(listProjectsStreamsRpc);
   const getDetail = useRpc(getStreamDetailRpc);
+  const setResolution = useRpc(setStreamResolutionRpc);
   const settings = useSettings(streamsSettings);
   const projectRefs = useProjects();
   const projectRefById = useMemo(
@@ -64,7 +97,8 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
 
   const [queryText, setQueryText] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [includeArchived, setIncludeArchived] = useState(true);
+  const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("all");
+  const [detailResolutionOpen, setDetailResolutionOpen] = useState(false);
   const [selected, setSelected] = useState<{ projectKey: string; streamNumber: number } | null>(() =>
     parseSelectedParams(params),
   );
@@ -72,6 +106,7 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
   // Keep selection strictly synced with URL params (including clearing back to All Streams).
   useEffect(() => {
     setSelected(parseSelectedParams(params));
+    setDetailResolutionOpen(false);
   }, [params.projectKey, params.streamNumber]);
 
   const navigateToAllStreams = () => {
@@ -96,8 +131,8 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
   }, [queryText]);
 
   const listQuery = useQuery({
-    queryKey: ["streams", "projects", debouncedQuery, includeArchived],
-    queryFn: () => listProjects({ query: debouncedQuery || undefined, includeArchived }),
+    queryKey: ["streams", "projects", debouncedQuery],
+    queryFn: () => listProjects({ query: debouncedQuery || undefined, includeArchived: true }),
   });
 
   const detailQuery = useQuery({
@@ -107,6 +142,23 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
         ? getDetail({ projectKey: selected.projectKey, streamNumber: selected.streamNumber })
         : null,
     enabled: Boolean(selected),
+  });
+
+  const resolutionMutation = useMutation({
+    mutationFn: async (next: {
+      projectKey: string;
+      streamNumber: number;
+      resolution: StreamResolution | null;
+      supersededBy?: number | null;
+    }) => setResolution(next),
+    onSuccess: () => {
+      setDetailResolutionOpen(false);
+      void detailQuery.refetch();
+      void listQuery.refetch();
+    },
+    onError: (err) => {
+      toast.show(err instanceof Error ? err.message : String(err), { variant: "error" });
+    },
   });
 
   const handleCopyPath = async (path: string, label: string) => {
@@ -346,14 +398,87 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
         ) : (
           <>
             <View style={styles.card}>
-              <Text style={styles.heading}>
-                #{String(detailQuery.data.stream.number).padStart(3, "0")} ·{" "}
-                {detailQuery.data.stream.title}
-              </Text>
+              <View style={styles.projectHeader}>
+                <Text style={[styles.heading, { flex: 1 }]} numberOfLines={2}>
+                  #{String(detailQuery.data.stream.number).padStart(3, "0")} ·{" "}
+                  {detailQuery.data.stream.title}
+                </Text>
+                <ResolutionTriggerPill
+                  status={detailQuery.data.stream.status}
+                  resolution={detailQuery.data.stream.resolution}
+                  supersededBy={detailQuery.data.stream.supersededBy}
+                  open={detailResolutionOpen}
+                  pending={resolutionMutation.isPending}
+                  colors={colors}
+                  fontSize={fsSm}
+                  onPress={() => setDetailResolutionOpen((v) => !v)}
+                />
+              </View>
               <Text style={styles.muted}>
                 {detailQuery.data.projectName} · {detailQuery.data.stream.status} · updated{" "}
                 {detailQuery.data.stream.updatedAt.slice(0, 10)}
               </Text>
+              {detailQuery.data.stream.resolutionNote ? (
+                <Text style={styles.muted}>{detailQuery.data.stream.resolutionNote}</Text>
+              ) : null}
+              {detailQuery.data.stream.resolution === "superseded" &&
+              detailQuery.data.stream.supersededBy ? (
+                <Pressable
+                  accessibilityRole="button"
+                  style={({ hovered, pressed }: HoverableState) => [
+                    {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      alignSelf: "flex-start",
+                      paddingHorizontal: 9,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: colors.statusWarning,
+                      backgroundColor: hovered || pressed ? colors.surface2 : colors.surface0,
+                    },
+                  ]}
+                  onPress={() =>
+                    navigateToStream(
+                      detailQuery.data!.projectKey,
+                      detailQuery.data!.stream.supersededBy!,
+                    )
+                  }
+                >
+                  <Icon name="CornerDownRight" size={13} color={colors.statusWarning} />
+                  <Text style={{ color: colors.statusWarning, fontSize: fsSm, fontWeight: "500" }}>
+                    Superseded by Stream #
+                    {String(detailQuery.data.stream.supersededBy).padStart(3, "0")}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {detailResolutionOpen ? (
+                <ResolutionDrawer
+                  streamNumber={detailQuery.data.stream.number}
+                  status={detailQuery.data.stream.status}
+                  resolution={detailQuery.data.stream.resolution}
+                  supersededBy={detailQuery.data.stream.supersededBy}
+                  siblingStreams={
+                    listQuery.data?.projects.find(
+                      (p) => p.projectKey === detailQuery.data?.projectKey,
+                    )?.streams
+                  }
+                  pending={resolutionMutation.isPending}
+                  colors={colors}
+                  fsXs={fsXs}
+                  fsSm={fsSm}
+                  onSave={(next) =>
+                    resolutionMutation.mutate({
+                      projectKey: detailQuery.data!.projectKey,
+                      streamNumber: detailQuery.data!.stream.number,
+                      resolution: next.resolution,
+                      supersededBy: next.supersededBy,
+                    })
+                  }
+                  onClose={() => setDetailResolutionOpen(false)}
+                />
+              ) : null}
               {detailQuery.data.brief.trim() ? (
                 <Markdown>{detailQuery.data.brief}</Markdown>
               ) : (
@@ -481,75 +606,103 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
     );
   }
 
-  const projects = listQuery.data?.projects ?? [];
+  const rawProjects = listQuery.data?.projects ?? [];
+  const projects = useMemo(() => {
+    if (outcomeFilter === "all") return rawProjects;
+    return rawProjects
+      .map((proj) => ({
+        ...proj,
+        streams: proj.streams.filter((s) => matchesOutcomeFilter(s, outcomeFilter)),
+      }))
+      .filter((proj) => proj.streams.length > 0);
+  }, [rawProjects, outcomeFilter]);
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <View style={styles.toolbar}>
-        <View style={styles.searchWrap}>
-          <Icon name="Search" size={14} color={colors.foregroundMuted} />
-          <TextInput
-            style={styles.input}
-            placeholder="Filter by #number, title, or brief..."
-            placeholderTextColor={colors.foregroundMuted}
-            value={queryText}
-            onChangeText={setQueryText}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          {queryText.length > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Clear search filter"
-              onPress={() => {
-                setQueryText("");
-                setDebouncedQuery("");
-              }}
-            >
-              <Icon name="X" size={14} color={colors.foregroundMuted} />
-            </Pressable>
-          ) : null}
+      <View style={{ gap: 8 }}>
+        <View style={styles.toolbar}>
+          <View style={styles.searchWrap}>
+            <Icon name="Search" size={14} color={colors.foregroundMuted} />
+            <TextInput
+              style={styles.input}
+              placeholder="Filter by #number, title, brief, or outcome..."
+              placeholderTextColor={colors.foregroundMuted}
+              value={queryText}
+              onChangeText={setQueryText}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            {queryText.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Clear search filter"
+                onPress={() => {
+                  setQueryText("");
+                  setDebouncedQuery("");
+                }}
+              >
+                <Icon name="X" size={14} color={colors.foregroundMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Refresh streams list"
+            accessibilityState={{ busy: listQuery.isFetching }}
+            style={({ hovered, pressed }: HoverableState) => [
+              styles.chip,
+              hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+              listQuery.isFetching ? { opacity: 0.6 } : null,
+            ]}
+            disabled={listQuery.isFetching}
+            onPress={() => void listQuery.refetch()}
+          >
+            <Icon
+              name="RefreshCw"
+              size={13}
+              color={listQuery.isFetching ? colors.accent : colors.foreground}
+            />
+            <Text style={styles.chipText}>
+              {listQuery.isFetching ? "Refreshing..." : "Refresh"}
+            </Text>
+          </Pressable>
         </View>
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: includeArchived }}
-          style={({ hovered, pressed }: HoverableState) => [
-            styles.chip,
-            includeArchived ? styles.chipActive : null,
-            hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-          ]}
-          onPress={() => setIncludeArchived((v) => !v)}
-        >
-          <Icon
-            name="Archive"
-            size={13}
-            color={includeArchived ? colors.accent : colors.foregroundMuted}
-          />
-          <Text style={styles.chipText}>
-            {includeArchived ? "Include archived" : "Active only"}
-          </Text>
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Refresh streams list"
-          accessibilityState={{ busy: listQuery.isFetching }}
-          style={({ hovered, pressed }: HoverableState) => [
-            styles.chip,
-            hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-            listQuery.isFetching ? { opacity: 0.6 } : null,
-          ]}
-          disabled={listQuery.isFetching}
-          onPress={() => void listQuery.refetch()}
-        >
-          <Icon
-            name="RefreshCw"
-            size={13}
-            color={listQuery.isFetching ? colors.accent : colors.foreground}
-          />
-          <Text style={styles.chipText}>{listQuery.isFetching ? "Refreshing..." : "Refresh"}</Text>
-        </Pressable>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {OUTCOME_FILTERS.map((f) => {
+            const active = outcomeFilter === f.id;
+            return (
+              <Pressable
+                key={f.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                style={({ hovered, pressed }: HoverableState) => [
+                  {
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: active ? colors.accent : colors.border,
+                    backgroundColor:
+                      active || hovered || pressed ? colors.surface2 : colors.surface1,
+                  },
+                ]}
+                onPress={() => setOutcomeFilter(f.id)}
+              >
+                <Text
+                  style={{
+                    color: active ? colors.accent : colors.foregroundMuted,
+                    fontSize: fsSm,
+                    fontWeight: active ? "600" : "500",
+                  }}
+                >
+                  {f.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
 
       {listQuery.isLoading ? (
@@ -578,9 +731,11 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
           <Text style={styles.muted}>
             {debouncedQuery
               ? `No streams match "${debouncedQuery}".`
-              : "No projects or streams found."}
+              : outcomeFilter !== "all"
+                ? `No ${outcomeFilter} streams found.`
+                : "No projects or streams found."}
           </Text>
-          {debouncedQuery ? (
+          {debouncedQuery || outcomeFilter !== "all" ? (
             <Pressable
               accessibilityRole="button"
               style={({ hovered, pressed }: HoverableState) => [
@@ -590,9 +745,10 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
               onPress={() => {
                 setQueryText("");
                 setDebouncedQuery("");
+                setOutcomeFilter("all");
               }}
             >
-              <Text style={styles.chipText}>Clear filter</Text>
+              <Text style={styles.chipText}>Clear filters</Text>
             </Pressable>
           ) : null}
         </View>
@@ -635,32 +791,45 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
             {proj.streams.length === 0 ? (
               <Text style={styles.muted}>No materialized streams yet.</Text>
             ) : (
-              proj.streams.map((s) => (
-                <Pressable
-                  key={s.number}
-                  accessibilityRole="button"
-                  style={({ hovered, pressed }: HoverableState) => [
-                    styles.row,
-                    hovered || pressed ? { backgroundColor: colors.surface2 } : null,
-                  ]}
-                  onPress={() => navigateToStream(proj.projectKey, s.number)}
-                >
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text style={styles.rowTitle} numberOfLines={1}>
-                      #{String(s.number).padStart(3, "0")} · {s.title}
-                    </Text>
-                    {s.briefExcerpt ? (
-                      <Text style={styles.muted} numberOfLines={2}>
-                        {s.briefExcerpt}
+              proj.streams.map((s) => {
+                const isStale = s.resolution === "abandoned" || s.resolution === "superseded";
+                return (
+                  <Pressable
+                    key={s.number}
+                    accessibilityRole="button"
+                    style={({ hovered, pressed }: HoverableState) => [
+                      styles.row,
+                      isStale ? { opacity: 0.72 } : null,
+                      hovered || pressed ? { backgroundColor: colors.surface2, opacity: 1 } : null,
+                    ]}
+                    onPress={() => navigateToStream(proj.projectKey, s.number)}
+                  >
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text style={styles.rowTitle} numberOfLines={1}>
+                        #{String(s.number).padStart(3, "0")} · {s.title}
                       </Text>
-                    ) : null}
-                  </View>
-                  <Text style={[styles.muted, { flexShrink: 0 }]}>
-                    {s.status} · {pluralize(s.threadCount, "thread")} ·{" "}
-                    {pluralize(s.scratchCount, "file")}
-                  </Text>
-                </Pressable>
-              ))
+                      {s.briefExcerpt ? (
+                        <Text style={styles.muted} numberOfLines={2}>
+                          {s.briefExcerpt}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <View style={styles.inlineActions}>
+                      <StreamOutcomeBadge
+                        status={s.status}
+                        resolution={s.resolution}
+                        supersededBy={s.supersededBy}
+                        colors={colors}
+                        fontSize={fsSm}
+                      />
+                      <Text style={[styles.muted, { flexShrink: 0 }]}>
+                        · {pluralize(s.threadCount, "thread")} ·{" "}
+                        {pluralize(s.scratchCount, "file")}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })
             )}
           </View>
         ))
