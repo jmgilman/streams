@@ -109,6 +109,44 @@ Changes / diff / PR panels can target a sub-repo, instead of the plugin's own re
   and #4980 (12 upvotes each) ask for multi-repo workspaces. CONTRIBUTING: PRs closed by default,
   missing extension points go to Discussions.
 
+## Fork spike: git panels take a `root` folder (2026-12-30, built and run)
+
+Patch: `scratch/paseo-panel-root.patch` (one commit on upstream `657add946`, v0.23.2; 14 files,
++207/-71, `packages/app` only). Working copy: `/tmp/paseo-up` branch `spike/panel-root` (not
+portable). Streams side: branch `spike/native-panels` (`daa1bac`), worktree `/tmp/streams-spike`.
+Rig: `scratch/paseo-fork-rig.sh fixture|run` (fork daemon :6792, fork web bundle :8792).
+
+- Shape: `working_diff`, `changes_tree`, `commit_diff`, `pull_request` targets carry an optional
+  workspace-relative `root`; the panel reads `<workspace dir>/<root>`. Root is part of tab id and
+  resource key (`working_diff@api`), so each repo gets its own tabs. Public params: `root` on
+  `paseo/diff`, `paseo/changes`, `paseo/commit-diff`, `paseo/pull-request`. New file
+  `workspace-tabs/root.ts` holds the five helpers.
+- Daemon and plugin SDK unchanged, as predicted. Streams built against SDK 0.21.5 loaded as is on
+  0.23.2.
+- Checked in the rig UI: repo diff (syntax colours, split view toggle); Changes for a repo in the
+  Explorer with branch menu, Commit, Push, Commits; a commit made with the Commit button landed in
+  `api`; commit diff; "Open file" from a diff opens `api/src/main.go`; PR panel for a sub-repo
+  (#289, 19 checks); two repos open side by side; rooted tabs survive a reload.
+- Upstream's pre-commit (format, lint, typecheck of all packages) passes; 530 existing tests in the
+  touched areas pass. No new tests written.
+- Desktop: `expo export` with `PASEO_WEB_PLATFORM=electron`, then
+  `npm run build:package -w @getpaseo/desktop -- --dir --arm64 -c.mac.identity=- -c.mac.notarize=false -c.mac.hardenedRuntime=false -c.mac.icon=assets/icon.icns`.
+  Two stock settings fail locally: the icon needs Xcode 26 (`actool`), and ad-hoc signing with the
+  hardened runtime dies at launch (dyld library validation). Result is a 574 MB unsigned
+  `Paseo.app`; it started against the rig home with `PASEO_HOME` and
+  `PASEO_ELECTRON_USER_DATA_DIR` set and listed the rig workspaces. Not driven further.
+- Ownership items seen: the build still checks upstream releases for updates (must be turned off
+  in a fork); the installed app and daemon are 0.21.5, so adopting the fork also means moving to
+  0.23.x; a rebase touches `git/diff-pane.tsx` and `panels/panel-manifest.ts`, both busy upstream.
+- Layout is stored per client, and Streams falls back when `root` is rejected, so a stock phone
+  client keeps the plugin diff. Fallback on stock Paseo was not run.
+- Gaps left in the spike: no public param to focus one file (a file click opens the repo diff);
+  workspace header git actions and sidebar PR badge still read the workspace root; review
+  comments, drag-to-chat and the phone layout were not tried with a root; phone tab switcher
+  labels do not name the repo.
+- Seen on the way (plugin, not the fork): in a shared checkout, a repo with commits on a branch
+  that was never pushed is listed under Unchanged.
+
 ## Not done yet
 
 - Repos panel: commit/push/open-PR actions, sidebar badge, side-by-side diff, syntax colours.
