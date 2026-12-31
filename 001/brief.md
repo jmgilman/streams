@@ -1,9 +1,9 @@
 # Streams Plugin MVP
 Goal: Build and dogfood the Streams Paseo plugin (workspace=stream, tab=thread, orphan git branch persistence).
 
-Status: MVP live on `mvp` (9 commits ahead of `origin/mvp`, unpushed). Store branch `streams/jmgilman` syncs to GitHub. Latest work:
+Status: MVP live on `mvp` (10 commits ahead of `origin/mvp`, unpushed). Store branch `streams/jmgilman` syncs to GitHub. Latest work:
 - Stream resolution tagging + vertical-menu picker (8bc3f3d); awaiting Josh's feel-check.
-- Multi-repo spike (4090358): "composed workspaces", off by default. See `scratch/MULTI_REPO.md`.
+- Multi-repo: composed workspaces (4090358, off by default) and a Repos panel with per-repo diff tabs (c1e38ef, always on). See `scratch/MULTI_REPO.md`.
 
 Decisions:
 - Standalone single-branch orphan clone under `~/.streams/projects/<slug>/`
@@ -11,9 +11,11 @@ Decisions:
 - Allowlist mode by default while dogfooding
 - `status` (active/archived, follows Paseo) and `resolution` (completed/abandoned/superseded) are separate fields
 - Multi-repo direction: per-stream directory mirroring the project root, every repo a worktree; project root need not be a git repo
+- Per-repo status is plugin-rendered (Paseo's Changes/diff/PR panels cannot target a sub-repo)
+- UI checks run against an isolated daemon + web bundle (`scratch/ui-test-rig.sh`), not the real desktop window
 
 Open:
-- Trial composed workspaces on wormhole or dntls; per-repo status in the Stream panel
+- Trial composed workspaces and the Repos panel on wormhole or dntls
 - Throttled auto-pull of the store branch (second-machine gap)
 - Live-test archive hooks; packaging (push mvp, merge to main, README, second-machine install)
 
