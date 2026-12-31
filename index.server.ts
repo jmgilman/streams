@@ -1065,11 +1065,11 @@ export default function contribute(server: PluginServerContext) {
     return { pullRequests: targets ? await workspacePullRequests(targets) : {} };
   });
 
-  server.handle(getRepoDiffRpc, async ({ workspaceId, repo, path }, { paseo }) => {
+  server.handle(getRepoDiffRpc, async ({ workspaceId, repo, path, scope }, { paseo }) => {
     const targets = await repoTargetsFor(paseo, workspaceId);
     const target = targets?.repos.find((t) => t.rel === repo);
     if (!target) throw new Error(`no repository "${repo}" in this workspace`);
-    return { dir: target.dir, ...(await repoDiff(target, path)) };
+    return { dir: target.dir, ...(await repoDiff(target, path, scope)) };
   });
 
   server.handle(watchWorkspaceStreamSub, async ({ workspaceId }, ctx) => {

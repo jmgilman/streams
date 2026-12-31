@@ -71,7 +71,7 @@ export default function contribute(client: PluginClientContext) {
     }),
     client.addCommandCenterItem({
       id: "open-repos-panel",
-      title: "Open Repos Panel",
+      title: "Open Repos Panel (Changes per Repository)",
       icon: "FolderGit2",
       context: "workspace",
       onSelect({ workspaceLayout }) {

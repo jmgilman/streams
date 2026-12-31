@@ -171,9 +171,15 @@ export const RepoStateSchema = z.object({
   additions: z.number(),
   deletions: z.number(),
   files: z.array(RepoFileChangeSchema),
+  /** Changes whenever the repository's work does, including a rewrite that keeps every count. */
+  fingerprint: z.string(),
   error: z.string().nullable(),
 });
 export type RepoState = z.output<typeof RepoStateSchema>;
+
+/** Which part of a repository's work a diff shows. */
+export const DiffScopeSchema = z.enum(["all", "uncommitted", "committed"]);
+export type DiffScope = z.output<typeof DiffScopeSchema>;
 
 export const RepoPullRequestSchema = z.object({
   number: z.number(),
@@ -201,7 +207,12 @@ export const getWorkspacePullRequestsRpc = defineRpc({
 
 export const getRepoDiffRpc = defineRpc({
   name: "streams.get-repo-diff",
-  input: z.object({ workspaceId: z.string(), repo: z.string(), path: z.string().optional() }),
+  input: z.object({
+    workspaceId: z.string(),
+    repo: z.string(),
+    path: z.string().optional(),
+    scope: DiffScopeSchema.optional(),
+  }),
   output: z.object({
     dir: z.string(),
     diff: z.string(),

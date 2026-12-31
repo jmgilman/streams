@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import { appendFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DiffFileRow, parseUnifiedDiff } from "../../shared/diff";
@@ -102,6 +102,54 @@ describe("multi-repo workspace status", () => {
     await assert.rejects(repoDiff(api, "../web/README.md"), /invalid path/);
   });
 
+  test("the diff can be narrowed to committed or to uncommitted work", async () => {
+    const dest = await makeWorkedWorkspace();
+    const api = (await resolveRepoTargets(dest)).repos.find((t) => t.rel === "api")!;
+    const added = async (scope: "committed" | "uncommitted") =>
+      parseUnifiedDiff((await repoDiff(api, undefined, scope)).diff)
+        .filter((row) => row.kind === "add")
+        .map((row) => row.kind === "add" && `${row.path}:${row.text}`);
+
+    assert.deepEqual(await added("committed"), ["README.md:committed"]);
+    assert.deepEqual(await added("uncommitted"), ["README.md:uncommitted", "new.txt:one", "new.txt:two"]);
+  });
+
+  test("a rewrite that keeps every count still changes the fingerprint", async () => {
+    const dest = await makeWorkedWorkspace();
+    const targets = await resolveRepoTargets(dest);
+    const before = (await workspaceRepoStates(targets))[0];
+
+    const file = join(dest, "api", "new.txt");
+    await writeFile(file, "ONE\nTWO\n", "utf8");
+    const later = new Date(Date.now() + 60_000);
+    await utimes(file, later, later);
+    const after = (await workspaceRepoStates(targets))[0];
+
+    assert.deepEqual([after.additions, after.deletions], [before.additions, before.deletions]);
+    assert.notEqual(after.fingerprint, before.fingerprint);
+  });
+
+  test("new folders list every file, and both halves of a rename count as uncommitted", async () => {
+    const dest = await makeWorkedWorkspace();
+    const web = join(dest, "web");
+    await mkdir(join(web, "pkg"));
+    await writeFile(join(web, "pkg", "a.txt"), "a\n", "utf8");
+    await writeFile(join(web, "pkg", "b.txt"), "b\n", "utf8");
+    await git(web, "mv", "old.txt", "renamed.txt");
+
+    const state = (await workspaceRepoStates(await resolveRepoTargets(dest)))[1];
+    assert.deepEqual(
+      state.files.map((f) => [f.path, f.status, f.uncommitted]),
+      [
+        ["old.txt", "D", true],
+        ["pkg/a.txt", "?", true],
+        ["pkg/b.txt", "?", true],
+        ["renamed.txt", "A", true],
+      ],
+    );
+    assert.equal(state.uncommitted, 4);
+  });
+
   test("a directory with several repos but no manifest is compared against the remote", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "streams-repos-")));
     tempDirs.push(root);
@@ -121,6 +169,17 @@ describe("multi-repo workspace status", () => {
 });
 
 describe("unified diff parsing", () => {
+  test("a permission change shows as a mode change with no lines", async () => {
+    const dest = await makeWorkedWorkspace();
+    await chmod(join(dest, "web", "README.md"), 0o755);
+    const web = (await resolveRepoTargets(dest)).repos.find((t) => t.rel === "web")!;
+    const rows = parseUnifiedDiff((await repoDiff(web)).diff);
+    assert.deepEqual(
+      rows.map((row) => row.kind === "file" && [row.path, row.mode]),
+      [["README.md", "644 → 755"]],
+    );
+  });
+
   test("numbers lines per side and keeps content that looks like a header", () => {
     const rows = parseUnifiedDiff(
       [

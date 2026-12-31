@@ -7,6 +7,8 @@ export interface DiffFileRow {
   additions: number;
   deletions: number;
   binary: boolean;
+  /** Set when the file's permissions changed, e.g. "644 → 755". */
+  mode: string | null;
 }
 
 export interface DiffHunkRow {
@@ -67,13 +69,15 @@ export function parseUnifiedDiff(diff: string): DiffRow[] {
       const rest = line.slice(11);
       const half = (rest.length - 1) / 2;
       const path = Number.isInteger(half) ? rest.slice(half + 3) : rest.slice(rest.lastIndexOf(" b/") + 3);
-      file = { kind: "file", path, status: "modified", additions: 0, deletions: 0, binary: false };
+      file = { kind: "file", path, status: "modified", additions: 0, deletions: 0, binary: false, mode: null };
       rows.push(file);
       continue;
     }
     if (!file) continue;
     if (line.startsWith("new file mode")) file.status = "added";
     else if (line.startsWith("deleted file mode")) file.status = "deleted";
+    else if (line.startsWith("old mode ")) file.mode = line.slice(-3);
+    else if (line.startsWith("new mode ")) file.mode = `${file.mode} → ${line.slice(-3)}`;
     else if (line.startsWith("+++ b/")) file.path = line.slice(6);
     else if (line.startsWith("Binary files ")) file.binary = true;
     else if (line.startsWith("@@ ")) {

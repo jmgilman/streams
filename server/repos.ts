@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import type { RepoFileChange, RepoPullRequest, RepoState } from "../shared/contracts";
+import type { DiffScope, RepoFileChange, RepoPullRequest, RepoState } from "../shared/contracts";
 import { detectProjectLayout, readManifest } from "./compose";
 import { runGit } from "./git";
 
@@ -17,12 +18,16 @@ const CONCURRENCY = 8;
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 const MAX_UNTRACKED_FILES = 100;
 const MAX_COUNTED_FILE_BYTES = 1024 * 1024;
+const MAX_FINGERPRINT_FILES = 500;
 const PR_TTL_MS = 60_000;
 const GIT_OPTS = ["-c", "core.quotePath=false"];
-/** Untracked leftovers that are never part of a stream's work. */
-const IGNORED_UNTRACKED: Record<string, true> = { ".wt/": true, ".DS_Store": true };
 /** Marks a repository compared against whatever its branch tracks. */
 const UPSTREAM = "@{upstream}";
+
+/** Untracked leftovers that are never part of a stream's work. */
+function isIgnoredUntracked(path: string): boolean {
+  return path.startsWith(".wt/") || path === ".DS_Store" || path.endsWith("/.DS_Store");
+}
 
 export interface RepoTarget {
   rel: string;
@@ -104,22 +109,51 @@ export function parsePorcelainV2(out: string): PorcelainStatus {
     else if (line.startsWith("# branch.upstream ")) status.upstream = line.slice(18);
     else if (line.startsWith("# branch.ab ")) status.unpushed = Number(line.slice(12).split(" ")[0]) || 0;
     else if (line.startsWith("? ")) {
-      if (!IGNORED_UNTRACKED[line.slice(2)]) status.uncommitted.set(line.slice(2), "?");
-    }
-    else if (line.startsWith("1 ")) status.uncommitted.set(line.split(" ").slice(8).join(" "), "M");
-    else if (line.startsWith("2 ")) status.uncommitted.set(line.split(" ").slice(9).join(" ").split("\t")[0], "M");
-    else if (line.startsWith("u ")) status.uncommitted.set(line.split(" ").slice(10).join(" "), "U");
+      if (!isIgnoredUntracked(line.slice(2))) status.uncommitted.set(line.slice(2), "?");
+    } else if (line.startsWith("1 ")) status.uncommitted.set(line.split(" ").slice(8).join(" "), "M");
+    else if (line.startsWith("2 ")) {
+      // A rename is listed as a delete plus an add, so both of its paths are uncommitted.
+      for (const path of line.split(" ").slice(9).join(" ").split("\t")) status.uncommitted.set(path, "M");
+    } else if (line.startsWith("u ")) status.uncommitted.set(line.split(" ").slice(10).join(" "), "U");
   }
   return status;
 }
 
-/** Commit the repository's work is measured from: where it diverged from its base ref. */
-async function resolveBase(target: RepoTarget): Promise<string> {
-  for (const ref of target.baseRef === UPSTREAM ? [UPSTREAM, "origin/HEAD"] : [target.baseRef]) {
-    const mergeBase = await runGit(target.dir, ["merge-base", "HEAD", ref], 5_000);
-    if (mergeBase.exitCode === 0 && mergeBase.stdout) return mergeBase.stdout;
+/** The same-named branch on origin, for a branch pushed without tracking set up. */
+async function sameNamedRemoteBranch(dir: string, branch: string): Promise<string | null> {
+  const ref = `origin/${branch}`;
+  const res = await runGit(dir, ["rev-parse", "-q", "--verify", `refs/remotes/${ref}`], 5_000);
+  return res.exitCode === 0 ? ref : null;
+}
+
+/** What the checked-out branch is pushed to, as far as the local clone knows. */
+async function upstreamRef(dir: string): Promise<string | null> {
+  const tracked = await runGit(dir, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", UPSTREAM], 5_000);
+  if (tracked.exitCode === 0 && tracked.stdout) return tracked.stdout;
+  const branch = await runGit(dir, ["symbolic-ref", "-q", "--short", "HEAD"], 5_000);
+  return branch.exitCode === 0 && branch.stdout ? sameNamedRemoteBranch(dir, branch.stdout) : null;
+}
+
+/**
+ * Commit the repository's work is measured from: where it diverged from its base ref, and the
+ * ref that was used. `upstream` saves the lookup when the caller already knows it.
+ */
+async function resolveBase(target: RepoTarget, upstream?: string | null): Promise<{ sha: string; ref: string }> {
+  let refs = [target.baseRef];
+  if (target.baseRef === UPSTREAM) {
+    const pushed = upstream === undefined ? await upstreamRef(target.dir) : upstream;
+    refs = pushed ? [pushed, "origin/HEAD"] : ["origin/HEAD"];
   }
-  return target.baseSha ?? "HEAD";
+  for (const ref of refs) {
+    const mergeBase = await runGit(target.dir, ["merge-base", "HEAD", ref], 5_000);
+    if (mergeBase.exitCode === 0 && mergeBase.stdout) return { sha: mergeBase.stdout, ref };
+  }
+  // Nothing to compare with: only uncommitted work can be shown.
+  return target.baseSha ? { sha: target.baseSha, ref: target.baseSha } : { sha: "HEAD", ref: "HEAD" };
+}
+
+function refLabel(ref: string): string {
+  return /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 8) : ref;
 }
 
 async function repoState(target: RepoTarget): Promise<RepoState> {
@@ -129,7 +163,7 @@ async function repoState(target: RepoTarget): Promise<RepoState> {
     branch: null,
     head: "",
     pinned: target.pinned,
-    baseRef: /^[0-9a-f]{40}$/.test(target.baseRef) ? target.baseRef.slice(0, 8) : target.baseRef,
+    baseRef: refLabel(target.baseRef),
     upstream: null,
     unpushed: null,
     ahead: 0,
@@ -137,12 +171,19 @@ async function repoState(target: RepoTarget): Promise<RepoState> {
     additions: 0,
     deletions: 0,
     files: [],
+    fingerprint: "",
     error: null,
   };
-  const res = await runGit(target.dir, [...GIT_OPTS, "status", "--porcelain=v2", "--branch"], 15_000);
+  // Every untracked file is listed, as the diff lists them, instead of one row per new folder.
+  const res = await runGit(
+    target.dir,
+    [...GIT_OPTS, "status", "--porcelain=v2", "--branch", "--untracked-files=all"],
+    15_000,
+  );
   if (res.exitCode !== 0) return { ...state, error: res.stderr || "git status failed" };
   const status = parsePorcelainV2(res.stdout);
   state.head = status.head;
+  state.fingerprint = status.head;
   state.branch = status.branch;
   state.upstream = status.upstream;
   if (target.baseRef === UPSTREAM) state.baseRef = status.upstream ?? "origin/HEAD";
@@ -151,13 +192,24 @@ async function repoState(target: RepoTarget): Promise<RepoState> {
   // The common case: nothing touched since the workspace was created.
   if (status.uncommitted.size === 0 && target.baseSha === status.head) return state;
 
-  const base = await resolveBase(target);
+  if (status.branch && !status.upstream) {
+    state.upstream = await sameNamedRemoteBranch(target.dir, status.branch);
+    if (state.upstream) {
+      const unpushed = await runGit(target.dir, ["rev-list", "--count", `${state.upstream}..HEAD`], 5_000);
+      state.unpushed = Number(unpushed.stdout) || 0;
+    }
+  }
+  const { sha: base, ref } = await resolveBase(target, state.upstream);
+  state.baseRef = refLabel(ref);
   if (status.uncommitted.size === 0 && base === status.head) return state;
-  const [diff, ahead] = await Promise.all([
+  const [diff, ahead, fingerprint] = await Promise.all([
     runGit(target.dir, [...GIT_OPTS, "diff", "--no-renames", "--raw", "--numstat", base], 30_000),
     runGit(target.dir, ["rev-list", "--count", `${base}..HEAD`], 5_000),
+    worktreeFingerprint(target.dir, `${status.head}\0${base}`, status.uncommitted),
   ]);
+  if (diff.exitCode !== 0) return { ...state, error: diff.stderr || "git diff failed" };
   state.ahead = Number(ahead.stdout) || 0;
+  state.fingerprint = fingerprint;
 
   const files = new Map<string, RepoFileChange>();
   for (const line of diff.stdout.split("\n")) {
@@ -183,13 +235,34 @@ async function repoState(target: RepoTarget): Promise<RepoState> {
     state.deletions += file.deletions;
   }
   const untracked = Array.from(status.uncommitted).filter(([, kind]) => kind === "?");
-  for (const [path] of untracked.slice(0, MAX_UNTRACKED_FILES)) {
-    const additions = path.endsWith("/") ? null : await countLines(join(target.dir, path));
+  for (const [index, [path]] of untracked.entries()) {
+    // Lines are counted for as many new files as the diff will show.
+    const additions =
+      index >= MAX_UNTRACKED_FILES || path.endsWith("/") ? null : await countLines(join(target.dir, path));
     files.set(path, { path, status: "?", additions, deletions: additions === null ? null : 0, uncommitted: true });
     state.additions += additions ?? 0;
   }
-  state.files = Array.from(files.values()).sort((a, b) => a.path.localeCompare(b.path));
+  state.files = Array.from(files.values()).sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
   return state;
+}
+
+/**
+ * Changes whenever an uncommitted file is rewritten, even when its line counts stay the same,
+ * so an open diff knows to re-read.
+ */
+async function worktreeFingerprint(dir: string, seed: string, uncommitted: Map<string, string>): Promise<string> {
+  const paths = Array.from(uncommitted.keys()).slice(0, MAX_FINGERPRINT_FILES);
+  const stamps = await Promise.all(
+    paths.map(async (path) => {
+      try {
+        const info = await stat(join(dir, path));
+        return `${path}\0${info.size}:${info.mtimeMs}`;
+      } catch {
+        return `${path}\0gone`;
+      }
+    }),
+  );
+  return createHash("sha1").update(seed).update(stamps.join("\0")).digest("hex").slice(0, 16);
 }
 
 /** Lines an untracked text file would add; null for binary, large or unreadable files. */
@@ -214,24 +287,31 @@ export async function workspaceRepoStates(targets: WorkspaceRepoTargets): Promis
 export async function repoDiff(
   target: RepoTarget,
   path?: string,
+  scope: DiffScope = "all",
 ): Promise<{ diff: string; truncated: boolean }> {
   if (path !== undefined && (isAbsolute(path) || path.split("/").includes(".."))) {
     throw new Error(`invalid path: ${path}`);
   }
-  const base = await resolveBase(target);
-  const scope = path ? ["--", path] : [];
+  // Uncommitted work is everything after HEAD; the other scopes start where the work began.
+  const base = scope === "uncommitted" ? "HEAD" : (await resolveBase(target)).sha;
+  const range = scope === "committed" ? [base, "HEAD"] : [base];
+  const only = path ? ["--", path] : [];
   const tracked = await runGit(
     target.dir,
-    [...GIT_OPTS, "diff", "--no-renames", "--no-color", "--no-ext-diff", base, ...scope],
+    [...GIT_OPTS, "diff", "--no-renames", "--no-color", "--no-ext-diff", ...range, ...only],
     60_000,
   );
+  if (tracked.exitCode !== 0 && !tracked.stdout) throw new Error(tracked.stderr || "git diff failed");
   const parts = tracked.stdout ? [tracked.stdout] : [];
   let size = tracked.stdout.length;
   // A failed command that still produced output overflowed the buffer.
-  let truncated = tracked.exitCode !== 0 && tracked.stdout.length > 0;
+  let truncated = tracked.exitCode !== 0;
 
-  const untracked = await runGit(target.dir, [...GIT_OPTS, "ls-files", "--others", "--exclude-standard", ...scope], 15_000);
-  const untrackedFiles = untracked.stdout ? untracked.stdout.split("\n") : [];
+  const untracked =
+    scope === "committed"
+      ? null
+      : await runGit(target.dir, [...GIT_OPTS, "ls-files", "--others", "--exclude-standard", ...only], 15_000);
+  const untrackedFiles = untracked?.stdout ? untracked.stdout.split("\n").filter((f) => !isIgnoredUntracked(f)) : [];
   if (untrackedFiles.length > MAX_UNTRACKED_FILES) truncated = true;
   for (const file of untrackedFiles.slice(0, MAX_UNTRACKED_FILES)) {
     if (size > MAX_DIFF_BYTES) break;
@@ -292,10 +372,12 @@ export async function workspacePullRequests(targets: WorkspaceRepoTargets): Prom
     async (target) => {
       const res = await runGit(target.dir, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"], 10_000);
       const status = parsePorcelainV2(res.stdout);
-      if (!status.branch || !status.upstream) return;
+      if (!status.branch) return;
+      const upstream = status.upstream ?? (await sameNamedRemoteBranch(target.dir, status.branch));
+      if (!upstream) return;
       // The default branch is where pull requests land, never the head of one.
       const defaultBranch = await runGit(target.dir, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], 5_000);
-      if (defaultBranch.stdout === status.upstream) return;
+      if (defaultBranch.stdout === upstream) return;
       const pr = await repoPullRequest(target.dir, status.branch);
       if (pr) prs[target.rel] = pr;
     },
