@@ -1,0 +1,57 @@
+# Multi-repo projects: composed workspaces (spike)
+
+Status: working prototype on `mvp`, off by default (`composeProjects` setting is empty).
+
+## Idea
+
+A multi-repo project behaves like a single repo does in Paseo: the project root is the shared
+checkout, and an isolated workspace is a private copy of the *whole set of repos*.
+
+- Project root: any folder holding N clones. It does not have to be a git repo.
+- Composed workspace: `~/.streams/ws/<project>/<id>/`, same layout as the project root.
+  - every repo found under the root (depth <= 2) is a detached `git worktree` at `origin/HEAD`
+  - a top-level linked worktree (dntls `dntls-libs/`, `dntls-lab/`) is mirrored at its pinned commit
+  - every other top-level entry (AGENTS.md, docs, .env, mise.local.toml, .omp) is a symlink
+  - if the root is a git repo, the workspace root is a worktree of it (meta repo still works)
+- Creation: `workspace.create.before` rewrites the request to `source: {kind: "directory", path, projectId}`.
+  Paseo accepts a directory outside the project root when `projectId` is given.
+  - git root: only `worktree` workspaces are composed; `local` stays the shared checkout
+  - plain-folder root: every new workspace after the first is composed
+- Archive: `workspace.archive.after` removes clean worktrees, keeps dirty ones, and saves commits
+  made on a detached HEAD under `refs/streams/kept/<id>` in the base clone.
+- Agents: `agent.open.before` appends a "Multi-Repo Workspace" section (repo list, branch rule,
+  no extra worktrees).
+
+## Evidence (2026-12-30)
+
+- Tracked trees are small: all dntls repos = 595 MB, all wormhole repos = 192 MB. The multi-GB
+  sizes on disk are `.wt/` worktrees and build output.
+- Real dntls: 25 worktrees composed in 3.3 s (no fetch), removed in 2.7 s, nothing left behind.
+- `trust-validator` built in the composed copy; its `../dntls-libs` and `../dntls-lab` replace
+  paths resolved through the mirrored pinned worktrees.
+- Stock Paseo 0.21.5, fixture projects: plain-folder project and git-root project both created,
+  ran an omp agent (branched and committed in two repos, same branch name, no extra worktrees),
+  archived, cleaned up.
+- Old journals (298 sessions, proxy: `<repo>/.wt/` paths in NOTES/SUMMARY): about 40% used a
+  worktree in one repo, 10% in two or more, half in none; most sessions mention 2-5 repos.
+
+## Paseo / omp facts that shaped it
+
+- Paseo: one directory and at most one native SCM checkout per workspace. `registerWorktreeManager`
+  cannot return a plain folder (it validates a worktree of the source repo). No
+  `workspace.archive.before`, no restore hook. Changes/PR panels resolve git from the workspace
+  directory only.
+- omp: AGENTS.md discovery walks up from cwd; `commit.draft(repo=...)` targets a child repo;
+  task isolation needs cwd inside a git repo.
+
+## Not done yet
+
+- Per-repo branch / dirty / PR status in the Stream panel (native Changes/PR panels see only the
+  root repo, or nothing for a plain folder).
+- Store remote for a plain-folder project (identity falls back to a local-only store).
+- Settings UI for `composeProjects`; restoring an archived composed workspace.
+- Per-repo start branch override (`buzz@dntls`, `electrum-ltc@dntls` use a non-default branch).
+- Ignored per-repo files (.env) and per-repo setup are not carried into worktrees.
+- Cloning missing repos on a fresh machine from `project.json` `repos` (replaces sync.sh).
+- dntls/wormhole root AGENTS.md still mandates the old `.session.md` / `wt` protocol, which
+  contradicts the composed-workspace instructions.

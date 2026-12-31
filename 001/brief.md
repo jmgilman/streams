@@ -1,8 +1,20 @@
 # Streams Plugin MVP
 Goal: Build and dogfood the Streams Paseo plugin (workspace=stream, tab=thread, orphan git branch persistence).
-Status: Slice 1 MVP live on `mvp` branch; `jmgilman/streams` created on GitHub; verifying remote orphan-branch sync (`streams/jmgilman`).
+
+Status: MVP live on `mvp` (9 commits ahead of `origin/mvp`, unpushed). Store branch `streams/jmgilman` syncs to GitHub. Latest work:
+- Stream resolution tagging + vertical-menu picker (8bc3f3d); awaiting Josh's feel-check.
+- Multi-repo spike (4090358): "composed workspaces", off by default. See `scratch/MULTI_REPO.md`.
+
 Decisions:
 - Standalone single-branch orphan clone under `~/.streams/projects/<slug>/`
 - `$STREAM_SCRATCH` reserved for small portable working artifacts (never cloned repos or bulky temp files)
 - Allowlist mode by default while dogfooding
+- `status` (active/archived, follows Paseo) and `resolution` (completed/abandoned/superseded) are separate fields
+- Multi-repo direction: per-stream directory mirroring the project root, every repo a worktree; project root need not be a git repo
+
+Open:
+- Trial composed workspaces on wormhole or dntls; per-repo status in the Stream panel
+- Throttled auto-pull of the store branch (second-machine gap)
+- Live-test archive hooks; packaging (push mvp, merge to main, README, second-machine install)
+
 Blockers: None.
