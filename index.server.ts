@@ -59,7 +59,7 @@ interface WorkspaceInfo {
 }
 
 function normalizePath(p: string): string {
-  const resolved = resolve(p);
+  const resolved = resolve(expandHome(p));
   try {
     return realpathSync(resolved).replace(/\/+$/, "");
   } catch {
@@ -111,10 +111,12 @@ export default function contribute(server: PluginServerContext) {
 
   function isProjectEnabled(projectRoot: string | null, extraRoot?: string | null): boolean {
     if (!projectRoot && !extraRoot) return false;
-    if (currentSettings.scopeMode === "all") return true;
     const targets = new Set<string>();
     if (projectRoot) targets.add(normalizePath(projectRoot));
     if (extraRoot) targets.add(normalizePath(extraRoot));
+    if (currentSettings.scopeMode === "all") {
+      return !currentSettings.excludedProjects.some((p) => targets.has(normalizePath(p)));
+    }
     return currentSettings.allowedProjects.some((p) => targets.has(normalizePath(p)));
   }
 

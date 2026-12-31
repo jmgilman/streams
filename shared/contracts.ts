@@ -9,6 +9,7 @@ export const streamsSettings = defineSettings({
     storeRoot: z.string().default("~/.streams"),
     scopeMode: z.enum(["allowlist", "all"]).default("allowlist"),
     allowedProjects: z.array(z.string()).default([]),
+    excludedProjects: z.array(z.string()).default([]),
     branchPrefix: z.string().default("streams"),
     autoSync: z.boolean().default(true),
     autoDistill: z.boolean().default(true),

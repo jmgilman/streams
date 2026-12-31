@@ -180,6 +180,16 @@ function flattenTree(
   return rows;
 }
 
+function matchesProjectRoot(entry: string, rootPath: string): boolean {
+  const normEntry = entry.replace(/\/+$/, "");
+  const normRoot = rootPath.replace(/\/+$/, "");
+  if (normEntry === normRoot) return true;
+  if (normEntry.startsWith("~/")) {
+    return normRoot.endsWith(normEntry.slice(1));
+  }
+  return false;
+}
+
 function findBlockedScratchFile(
   warning: string | null,
   scratchFiles: readonly ScratchFile[],
@@ -225,6 +235,7 @@ export function StreamPanel({
   const [newFileName, setNewFileName] = useState("");
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, true>>({});
   const [resolutionOpen, setResolutionOpen] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [sections, setSections] = useTabState(tab, SectionsSchema, DEFAULT_SECTIONS);
   const toggleSection = (id: keyof Sections) => setSections({ ...sections, [id]: !sections[id] });
   const openNewFile = () => {
@@ -246,6 +257,7 @@ export function StreamPanel({
     setNewFileName("");
     setCollapsedDirs({});
     setResolutionOpen(false);
+    setProjectMenuOpen(false);
   }, [workspaceId]);
 
   const createFileMutation = useMutation({
@@ -652,24 +664,64 @@ export function StreamPanel({
   }
 
   const data = query.data;
+  const targetRoot = data.projectRoot || workspace?.projectRootPath || null;
+  const isComposeEnabled =
+    targetRoot !== null &&
+    settings.status === "ready" &&
+    settings.values.composeProjects.some((p) => matchesProjectRoot(p, targetRoot));
+
+  const handleSetProjectEnabled = async (enabled: boolean) => {
+    if (!targetRoot || settings.status !== "ready") return;
+    const { values } = settings;
+    const nextValues =
+      values.scopeMode === "all"
+        ? {
+            ...values,
+            excludedProjects: enabled
+              ? values.excludedProjects.filter((p) => !matchesProjectRoot(p, targetRoot))
+              : [...values.excludedProjects.filter((p) => !matchesProjectRoot(p, targetRoot)), targetRoot],
+          }
+        : {
+            ...values,
+            allowedProjects: enabled
+              ? [...values.allowedProjects.filter((p) => !matchesProjectRoot(p, targetRoot)), targetRoot]
+              : values.allowedProjects.filter((p) => !matchesProjectRoot(p, targetRoot)),
+          };
+    const ok = await settings.save(nextValues, settings.revision);
+    if (ok) {
+      setProjectMenuOpen(false);
+      toast.show(
+        `${enabled ? "Enabled" : "Disabled"} Streams for ${data.projectName}`,
+        { variant: "success" },
+      );
+      void query.refetch();
+    } else {
+      toast.show(settings.saveError ?? "Failed to update settings", { variant: "error" });
+    }
+  };
+
+  const handleToggleCompose = async () => {
+    if (!targetRoot || settings.status !== "ready") return;
+    const { values } = settings;
+    const nextCompose = isComposeEnabled
+      ? values.composeProjects.filter((p) => !matchesProjectRoot(p, targetRoot))
+      : [...values.composeProjects.filter((p) => !matchesProjectRoot(p, targetRoot)), targetRoot];
+    const ok = await settings.save(
+      { ...values, composeProjects: nextCompose },
+      settings.revision,
+    );
+    if (ok) {
+      toast.show(
+        `${isComposeEnabled ? "Disabled" : "Enabled"} multi-repo workspaces for ${data.projectName}`,
+        { variant: "success" },
+      );
+    } else {
+      toast.show(settings.saveError ?? "Failed to update settings", { variant: "error" });
+    }
+  };
 
   if (!data.enabled) {
-    const targetRoot = data.projectRoot || workspace?.projectRootPath || null;
-    const handleEnableProject = async () => {
-      if (!targetRoot || settings.status !== "ready") return;
-      const nextAllowed = Array.from(new Set([...settings.values.allowedProjects, targetRoot]));
-      const ok = await settings.save(
-        { ...settings.values, allowedProjects: nextAllowed },
-        settings.revision,
-      );
-      if (ok) {
-        toast.show(`Enabled Streams for ${data.projectName}`, { variant: "success" });
-        void query.refetch();
-      } else {
-        toast.show(settings.saveError ?? "Failed to update settings", { variant: "error" });
-      }
-    };
-
+    const autoEnableOn = settings.status === "ready" && settings.values.scopeMode === "all";
     return (
       <ScrollView style={styles.root} contentContainerStyle={styles.disabledWrap}>
         <View style={styles.titleRow}>
@@ -677,8 +729,9 @@ export function StreamPanel({
           <Text style={styles.streamTitle}>Streams disabled for {data.projectName}</Text>
         </View>
         <Text style={styles.muted}>
-          Streams is running in allowlist mode. Enable it for this project to bind workspaces,
-          expose $STREAM_SCRATCH, and inject stream context into new agent tabs.
+          {autoEnableOn
+            ? "Streams was disabled for this project. Re-enable it to bind workspaces, expose $STREAM_SCRATCH, and inject stream context into new agent tabs."
+            : "Auto-enable is off. Enable Streams for this project to bind workspaces, expose $STREAM_SCRATCH, and inject stream context into new agent tabs."}
         </Text>
         <View style={styles.actionRow}>
           {targetRoot && settings.status === "ready" ? (
@@ -690,7 +743,7 @@ export function StreamPanel({
                 settings.saving ? { opacity: 0.6 } : null,
               ]}
               disabled={settings.saving}
-              onPress={() => void handleEnableProject()}
+              onPress={() => void handleSetProjectEnabled(true)}
             >
               <Icon name="Plus" size={14} color={colors.accentForeground} />
               <Text style={styles.primaryButtonText}>Enable for {data.projectName}</Text>
@@ -711,8 +764,7 @@ export function StreamPanel({
         </View>
         {!targetRoot ? (
           <Text style={styles.muted}>
-            This workspace has no project directory on disk, so it cannot be added to the Streams
-            allowlist.
+            This workspace has no project directory on disk, so Streams cannot be enabled for it.
           </Text>
         ) : null}
       </ScrollView>
@@ -765,14 +817,22 @@ export function StreamPanel({
             ) : null}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Streams settings"
+              accessibilityLabel="Project and Streams settings"
+              accessibilityState={{ expanded: projectMenuOpen }}
               style={({ hovered, pressed }: HoverableState) => [
                 styles.iconButton,
-                hovered || pressed ? { backgroundColor: colors.surface2 } : null,
+                projectMenuOpen || hovered || pressed ? { backgroundColor: colors.surface2 } : null,
               ]}
-              onPress={() => openScreen({ screenId: "settings" })}
+              onPress={() => {
+                setProjectMenuOpen((v) => !v);
+                setResolutionOpen(false);
+              }}
             >
-              <Icon name="Settings" size={13} color={colors.foregroundMuted} />
+              <Icon
+                name="Settings"
+                size={13}
+                color={projectMenuOpen ? colors.foreground : colors.foregroundMuted}
+              />
             </Pressable>
           </View>
         </View>
@@ -796,10 +856,107 @@ export function StreamPanel({
               compact
               colors={colors}
               fontSize={fsXs}
-              onPress={() => setResolutionOpen((v) => !v)}
+              onPress={() => {
+                setResolutionOpen((v) => !v);
+                setProjectMenuOpen(false);
+              }}
             />
           ) : null}
         </View>
+        {projectMenuOpen ? (
+          <View
+            style={{
+              backgroundColor: colors.surface0,
+              borderColor: colors.border,
+              borderWidth: 1,
+              borderRadius: 8,
+              padding: 4,
+              marginTop: 4,
+            }}
+          >
+            {targetRoot && settings.status === "ready" ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ checked: isComposeEnabled, disabled: settings.saving }}
+                  disabled={settings.saving}
+                  style={({ hovered, pressed }: HoverableState) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    paddingHorizontal: 8,
+                    paddingVertical: 6,
+                    borderRadius: 5,
+                    backgroundColor: hovered || pressed ? colors.surface2 : "transparent",
+                    opacity: settings.saving ? 0.6 : 1,
+                  })}
+                  onPress={() => void handleToggleCompose()}
+                >
+                  <Icon
+                    name="GitFork"
+                    size={13}
+                    color={isComposeEnabled ? colors.accent : colors.foregroundMuted}
+                  />
+                  <Text style={{ color: colors.foreground, fontSize: fsSm, flex: 1 }} numberOfLines={1}>
+                    Multi-repo workspaces
+                  </Text>
+                  <Text
+                    style={{
+                      color: isComposeEnabled ? colors.accent : colors.foregroundMuted,
+                      fontSize: fsXs,
+                    }}
+                  >
+                    {isComposeEnabled ? "On" : "Off"}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: settings.saving }}
+                  disabled={settings.saving}
+                  style={({ hovered, pressed }: HoverableState) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    paddingHorizontal: 8,
+                    paddingVertical: 6,
+                    borderRadius: 5,
+                    backgroundColor: hovered || pressed ? colors.surface2 : "transparent",
+                    opacity: settings.saving ? 0.6 : 1,
+                  })}
+                  onPress={() => void handleSetProjectEnabled(false)}
+                >
+                  <Icon name="Ban" size={13} color={colors.foregroundMuted} />
+                  <Text style={{ color: colors.foreground, fontSize: fsSm, flex: 1 }} numberOfLines={1}>
+                    Disable for {data.projectName}
+                  </Text>
+                </Pressable>
+                <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 3 }} />
+              </>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              style={({ hovered, pressed }: HoverableState) => ({
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                paddingHorizontal: 8,
+                paddingVertical: 6,
+                borderRadius: 5,
+                backgroundColor: hovered || pressed ? colors.surface2 : "transparent",
+              })}
+              onPress={() => {
+                setProjectMenuOpen(false);
+                openScreen({ screenId: "settings" });
+              }}
+            >
+              <Icon name="Settings" size={13} color={colors.foregroundMuted} />
+              <Text style={{ color: colors.foreground, fontSize: fsSm, flex: 1 }} numberOfLines={1}>
+                All Settings…
+              </Text>
+              <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />
+            </Pressable>
+          </View>
+        ) : null}
         {resolutionOpen && data.materialized && data.stream && data.projectKey ? (
           <ResolutionDrawer
             streamNumber={data.stream.number}

@@ -1,16 +1,9 @@
-import {
-  type PluginSurfaceProps,
-  type ProjectRef,
-  useProject,
-  useProjects,
-  useSettings,
-} from "@getpaseo/plugin/client";
+import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
 import {
   Loading,
   SettingsCard,
   SettingsInput,
   SettingsSection,
-  SettingsSelect,
   SettingsSwitch,
   useToast,
 } from "@getpaseo/plugin/client/ui";
@@ -26,67 +19,19 @@ function formatMb(bytes: number): string {
   return Number.isInteger(mb) ? String(mb) : mb.toFixed(1);
 }
 
-function normalizeRoot(path: string): string {
-  return path.replace(/\/+$/, "");
-}
-
-function matchesProjectRoot(entry: string, rootPath: string): boolean {
-  const normEntry = normalizeRoot(entry);
-  const normRoot = normalizeRoot(rootPath);
-  if (normEntry === normRoot) return true;
-  if (normEntry.startsWith("~/")) {
-    return normRoot.endsWith(normEntry.slice(1));
-  }
-  return false;
-}
-
-function ProjectToggleRow({
-  projectRef,
-  selectedPaths,
-  hintSuffix,
-  disabled,
-  onToggle,
-}: {
-  projectRef: ProjectRef;
-  selectedPaths: readonly string[];
-  hintSuffix?: (rootPath: string, isEnabled: boolean) => string | null;
-  disabled: boolean;
-  onToggle: (rootPath: string, enabled: boolean) => void;
-}) {
-  const proj = useProject(projectRef, (p) => ({
-    displayName: p.displayName,
-    rootPath: p.rootPath,
-  }));
-  if (!proj) return null;
-  const isEnabled = selectedPaths.some((p) => matchesProjectRoot(p, proj.rootPath));
-  const suffix = hintSuffix?.(proj.rootPath, isEnabled);
-  return (
-    <SettingsSwitch
-      label={proj.displayName}
-      hint={suffix ? `${proj.rootPath} · ${suffix}` : proj.rootPath}
-      value={isEnabled}
-      disabled={disabled}
-      onValueChange={(checked) => onToggle(proj.rootPath, checked)}
-    />
-  );
-}
-
 function StreamsSettingsForm({
   values,
   revision,
   saving,
   save,
   saveError,
-  theme,
 }: {
   values: StreamsSettingsValues;
   revision: string;
   saving: boolean;
   save: (next: StreamsSettingsValues, expectedRevision: string) => Promise<boolean>;
   saveError: string | null;
-  theme: PluginSurfaceProps["theme"];
 }) {
-  const projectRefs = useProjects();
   const toast = useToast();
 
   // Keep latest persisted state in refs so debounced saves never overwrite concurrent toggle edits or use stale revisions.
@@ -137,138 +82,19 @@ function StreamsSettingsForm({
     };
   }, []);
 
-  const toggleProjectInList = async (
-    field: "allowedProjects" | "composeProjects",
-    rootPath: string,
-    enabled: boolean,
-  ) => {
-    const current = latestRef.current.values[field];
-    const filtered = current.filter((p) => !matchesProjectRoot(p, rootPath));
-    const next = enabled ? [...filtered, rootPath] : filtered;
-    await commitPatch({ [field]: next });
-  };
-
-  const enabledCount = values.allowedProjects.length;
-  const composedCount = values.composeProjects.length;
-  const mutedSize = theme.fontSize?.sm ?? 12;
-
   return (
     <>
-      <SettingsSection title="Scope">
+      <SettingsSection title="General">
         <SettingsCard>
-          <SettingsSelect
-            label="Activation mode"
-            hint="Use Allowlist while dogfooding so only selected projects materialize streams."
-            value={values.scopeMode}
+          <SettingsSwitch
+            label="Auto-enable for all projects"
+            hint="When off, projects start disabled until enabled from their Stream panel. When on, all projects are enabled automatically unless disabled from their Stream panel."
+            value={values.scopeMode === "all"}
             disabled={saving}
-            options={[
-              { label: "Allowlist (selected projects only)", value: "allowlist" },
-              { label: "All projects", value: "all" },
-            ]}
-            onValueChange={(next) =>
-              void commitPatch({ scopeMode: next === "all" ? "all" : "allowlist" })
+            onValueChange={(checked) =>
+              void commitPatch({ scopeMode: checked ? "all" : "allowlist" })
             }
           />
-        </SettingsCard>
-      </SettingsSection>
-
-      {values.scopeMode === "allowlist" ? (
-        <SettingsSection
-          title="Enabled Projects"
-          trailing={
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: mutedSize }}>
-              {enabledCount} enabled
-            </Text>
-          }
-        >
-          <SettingsCard>
-            {projectRefs.length === 0 ? (
-              <Text
-                style={{
-                  color: theme.colors.foregroundMuted,
-                  fontSize: mutedSize,
-                  padding: 12,
-                }}
-              >
-                No Paseo projects registered yet.
-              </Text>
-            ) : (
-              projectRefs.map((ref) => (
-                <ProjectToggleRow
-                  key={ref.key}
-                  projectRef={ref}
-                  selectedPaths={values.allowedProjects}
-                  disabled={saving}
-                  onToggle={(rootPath, checked) =>
-                    void toggleProjectInList("allowedProjects", rootPath, checked)
-                  }
-                />
-              ))
-            )}
-          </SettingsCard>
-        </SettingsSection>
-      ) : null}
-
-      <SettingsSection
-        title="Multi-Repo Workspaces"
-        trailing={
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: mutedSize }}>
-            {composedCount} enabled
-          </Text>
-        }
-      >
-        <SettingsCard>
-          <SettingsInput
-            label="Composed workspaces directory"
-            hint="New workspaces in toggled projects below become isolated multi-repo copies (one detached git worktree per sub-repo, shared top-level files symlinked). Existing workspaces are not moved."
-            initialValue={values.workspaceRoot}
-            placeholder="~/.streams/ws"
-            error={workspaceRootError}
-            onChangeText={(next) => {
-              const trimmed = next.trim();
-              if (!trimmed) {
-                delete pendingPatchRef.current.workspaceRoot;
-                setWorkspaceRootError("Workspace directory cannot be empty.");
-                return;
-              }
-              setWorkspaceRootError(null);
-              if (trimmed !== latestRef.current.values.workspaceRoot) {
-                scheduleCommit({ workspaceRoot: trimmed });
-              }
-            }}
-          />
-        </SettingsCard>
-        <SettingsCard>
-          {projectRefs.length === 0 ? (
-            <Text
-              style={{
-                color: theme.colors.foregroundMuted,
-                fontSize: mutedSize,
-                padding: 12,
-              }}
-            >
-              No Paseo projects registered yet.
-            </Text>
-          ) : (
-            projectRefs.map((ref) => (
-              <ProjectToggleRow
-                key={ref.key}
-                projectRef={ref}
-                selectedPaths={values.composeProjects}
-                hintSuffix={(rootPath, isEnabled) =>
-                  isEnabled &&
-                  values.scopeMode === "allowlist" &&
-                  !values.allowedProjects.some((p) => matchesProjectRoot(p, rootPath))
-                    ? "compose only (Streams off)"
-                    : null
-                }
-                disabled={saving}
-                onToggle={(rootPath, checked) =>
-                  void toggleProjectInList("composeProjects", rootPath, checked)
-                }
-              />
-            ))
-          )}
         </SettingsCard>
       </SettingsSection>
 
@@ -290,6 +116,25 @@ function StreamsSettingsForm({
               setStoreRootError(null);
               if (trimmed !== latestRef.current.values.storeRoot) {
                 scheduleCommit({ storeRoot: trimmed });
+              }
+            }}
+          />
+          <SettingsInput
+            label="Composed workspaces directory"
+            hint="Directory for isolated multi-repo checkouts (enabled per project from the Stream panel menu). Existing workspaces are not moved."
+            initialValue={values.workspaceRoot}
+            placeholder="~/.streams/ws"
+            error={workspaceRootError}
+            onChangeText={(next) => {
+              const trimmed = next.trim();
+              if (!trimmed) {
+                delete pendingPatchRef.current.workspaceRoot;
+                setWorkspaceRootError("Workspace directory cannot be empty.");
+                return;
+              }
+              setWorkspaceRootError(null);
+              if (trimmed !== latestRef.current.values.workspaceRoot) {
+                scheduleCommit({ workspaceRoot: trimmed });
               }
             }}
           />
@@ -392,7 +237,6 @@ export function StreamsSettingsScreen({ theme }: PluginSurfaceProps) {
       saving={settings.saving}
       save={settings.save}
       saveError={settings.saveError}
-      theme={theme}
     />
   );
 }
