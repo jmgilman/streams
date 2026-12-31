@@ -1,0 +1,9 @@
+{
+  "id": "streams",
+  "name": "Streams",
+  "description": "Portable per-workspace streams, shared scratch spaces, and agent threads.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.5"
+  }
+}
