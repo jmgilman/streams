@@ -10,7 +10,7 @@ I wrote a plugin that lists the repositories in the workspace and renders its ow
 
 ## Where Paseo gets in the way
 
-`paseo/diff`, `paseo/changes`, `paseo/commit-diff` and `paseo/pull-request` always read the workspace directory. In a multi-repository workspace that directory is not a git repository, so the Changes panel reports that and the other panels have nothing to show. The plugin UI kit has no diff component, so a plugin that wants a per-repository diff has to write its own renderer.
+`paseo/diff`, `paseo/changes`, `paseo/commit-diff` and `paseo/pull-request` always read the workspace directory. In a multi-repository workspace that directory is not a git repository, so the Changes panel reports "Not a git repository" and none of the four panels can show a repository inside it. The plugin UI kit has no diff component, so a plugin that wants a per-repository diff has to write its own renderer.
 
 `paseo/file` and `paseo/files` are not affected. Their paths are relative to the workspace directory, so they already reach every repository.
 
@@ -39,10 +39,10 @@ I tried this as a patch on v0.23.2 (`657add946`): [TODO: link to the branch]
 - `root` is part of the tab identity, so each repository gets its own tabs, labelled `api · Diff`, `api · Changes`, and so on.
 - `npm run format:check:files`, `npm run lint` and `npm run typecheck` pass. The existing tests for the panel manifest, workspace tabs, layout store and plugin workspace layout pass (530 tests). I added no tests.
 
-I ran the web build against a daemon built from the same commit, on macOS, with a workspace that holds four repositories:
+I ran the web build against a daemon built from the same commit, on macOS, with two workspaces whose directories are plain folders of repositories:
 
-- Diff tab for one repository, with the layout toggle and syntax colours.
-- Changes in the Explorer for one repository: branch menu, Commit, Push, Commits. The Commit button created a commit in that repository.
+- Diff tab for one repository, with syntax colours.
+- Changes in the Explorer for one repository, with its branch, Commit or Push, and Commits. The Commit button created a commit in that repository.
 - Commit diff opened from the Commits list.
 - "Open file" from a diff opened the file at its workspace-relative path.
 - Pull request panel for a repository that has an open PR, with its checks.
