@@ -1,3 +1,44 @@
+## Re-Review — Commit `c8e7a91980`
+
+**Status:** Strong pass — **11 of 17** findings are cleanly resolved, **6** are mostly resolved with small follow-up bugs/regressions caught below. Fresh read-only Paseo screenshot (`1920×1050`) confirmed clean sidebar integration (Explorer dock remained collapsed at capture time).
+
+### Verification Matrix
+- **Cleanly Resolved (11):** `H2`, `H4`, `M1`, `M2`, `M3`, `M5`, `L1`, `L2`, `L3`, `L4`, `L5`
+- **Mostly Resolved — Follow-ups Needed (6):** `H1`, `H3`, `H5`, `M4`, `M6`, `M7`
+
+### Regressions & Remaining Rough Edges
+
+1. **Settings debounce race + dropped edits on unmount (`client/settings-screen.tsx:89-115`) [H3]:**
+   - `scheduleCommit` uses a separate timer per field (`timersRef.current[field]`). Editing two fields within 600ms fires two overlapping `saveFn` calls with the same `revision`, causing a revision conflict on the second save.
+   - Unmount cleanup (`lines 96-102`) cancels pending timers without flushing, silently dropping edits if the user leaves Settings within 600ms.
+   - `commitPatch` captures `saveError` from `latestRef.current` *before* `await saveFn(...)`, so toast errors always fall back to the generic `"Failed to save Streams settings"` (same pre-await `settings.saveError` read in `stream-panel.tsx:531` and `streams-screen.tsx:120`).
+   - **Fix:** Accumulate pending edits into a single `pendingPatchRef` with one shared debounce timer; flush on unmount/blur.
+
+2. **`StreamsScreen` deep-link param sync gets stuck on `← All Streams` and `Browse all` (`client/streams-screen.tsx:78-84`, `292`) [H1]:**
+   - `useEffect` only updates `selected` when `if (next)` is truthy. Navigating via `"Browse all"` (`openScreen({ screenId: "streams" })` with empty params) while a detail view is open leaves the old stream stuck on screen.
+   - Clicking `← All Streams` only clears local state (`setSelected(null)`) without clearing URL params, so re-clicking the *same* stream from `StreamPanel` won't re-trigger the effect (`params.projectKey`/`params.streamNumber` unchanged).
+   - **Fix:** Call `openScreen({ screenId: "streams" })` on `← All Streams` (or sync `setSelected(next)` unconditionally on param changes).
+
+3. **`ProjectRefIconLookup` mounts $O(P^2)$ hooks & unnormalized root path checks (`client/streams-screen.tsx:46-57`, `579-586`; `client/settings-screen.tsx:44`) [M6/M7]:**
+   - Every project card maps over all `projectRefs`, mounting $P \times P$ `useProject` hooks and comparing raw `rootPath !== targetRootPath` without trailing-slash/symlink normalization.
+   - Enabling a project from `StreamsScreen` saves `identity.repoRoot`, whereas `SettingsSwitch` checks `allowedProjects.includes(proj.rootPath)` — symlink/subdirectory mismatches won't reflect as toggled on in Settings.
+   - `enabledCount` (`settings-screen.tsx:124`) counts `values.allowedProjects.length`, including stale/removed projects not in `projectRefs`.
+   - **Fix:** Look up by `proj.projectId` (already on `ProjectStreamsOverview`) or pass a single normalized map; normalize paths consistently.
+
+4. **Nested `<Pressable>` inside `<Pressable>` (`client/streams-screen.tsx:379-443`, `client/stream-panel.tsx:982-1020`) [H1/H4]:**
+   - Thread rows wrap `Open` / `Copy` / `MessageSquare` `<Pressable>` pills inside a parent `<Pressable>`. On React Native Web this nests interactive `role="button"` elements.
+   - **Fix:** Make the outer row a `<View>` and wrap only the left `rowMain` content in a `<Pressable>` as a sibling to the trailing action buttons.
+
+5. **Hover contrast bug on `Add` button (`client/stream-panel.tsx:907-918`) [H5]:**
+   - Hovering/pressing `Add` switches background to `colors.accent` while `createButtonText` stays `colors.foreground` instead of `colors.accentForeground`.
+   - **Fix:** Switch text color to `colors.accentForeground` on hover/press (via `Pressable` children callback) or keep `colors.surface2` hover.
+
+6. **Minor polish (`client/stream-panel.tsx:169-178`, `client/settings-screen.tsx:47-61`) [M4/M7]:**
+   - `findBlockedScratchFile` returns only the first match and checks `file.name` in the same loop as `file.relPath` (can match wrong file on duplicate basenames or miss multiple blocked files). Prefer exact `relPath` pass first.
+   - `ProjectToggleRow` wraps `<SettingsSwitch>` inside a custom horizontal `<View>` with `<ProjectIcon>`, which can break `SettingsCard`'s direct-child row dividers/padding alignment.
+
+---
+
 # Streams Paseo Plugin — UI/UX Review
 
 **Scope:** Read-only visual inspection of the live Paseo window (`1920×1050`), full code audit of `index.client.tsx`, `client/stream-panel.tsx`, `client/streams-screen.tsx`, `client/settings-screen.tsx` (cross-checked against `shared/contracts.ts` and `index.server.ts`), and native-consistency comparison against `~/code/paseo` (`FileExplorerPane`, `tree-primitives.tsx`, `PaneContentToolbar`, `PluginSurfaceScreen`, `settings-section.tsx`, and `@getpaseo/plugin` SDK).
