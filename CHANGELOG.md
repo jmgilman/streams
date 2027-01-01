@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/jmgilman/workstreams/compare/v0.1.1...v0.1.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* keep earlier facts in automatic thread notes ([#7](https://github.com/jmgilman/workstreams/issues/7)) ([dcb27c9](https://github.com/jmgilman/workstreams/commit/dcb27c98e111d74fa766d1b3ea13c20398990452))
+
 ## [0.1.1](https://github.com/jmgilman/workstreams/compare/v0.1.0...v0.1.1) (2027-01-01)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "paseo-plugin-workstreams",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Paseo plugin that keeps briefs, thread notes and scratch files for each workspace on a git branch.",
   "keywords": [
     "paseo",
