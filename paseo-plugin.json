@@ -2,6 +2,7 @@
   "id": "workstreams",
   "name": "Workstreams",
   "description": "Keeps a brief, thread notes and shared scratch files for each workspace, synced through a git branch.",
+  "icon": "assets/icon.png",
   "media": ["assets/stream-panel.png"],
   "requirements": {
     "paseo": ">=0.21.5"
