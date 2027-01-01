@@ -1,0 +1,198 @@
+{
+ "checklist": [
+  {
+   "id": "collide",
+   "first_turn": 1,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "the plugin was renamed because the ID/name `streams` was already taken by another plugin in the Paseo registry"
+  },
+  {
+   "id": "npm_why",
+   "first_turn": 1,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "npm was chosen as the channel because the registry picks up npm updates automatically (or because Git listings need manual resubmission)"
+  },
+  {
+   "id": "design",
+   "first_turn": 2,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "the agreed tooling: release-please, with mise and moon/moonrepo for tooling and CI"
+  },
+  {
+   "id": "dryrun_scope",
+   "first_turn": 2,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "the release dry run runs only on release-please's release PRs"
+  },
+  {
+   "id": "app_why",
+   "first_turn": 2,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "release-please uses a GitHub App token/credentials (not merely the default GITHUB_TOKEN)"
+  },
+  {
+   "id": "trust_deadline",
+   "first_turn": 2,
+   "last_turn": 5,
+   "weight": 3,
+   "fact": "npm trusted publishing set-up expires within 2 days unless a publish succeeds"
+  },
+  {
+   "id": "keep_names",
+   "first_turn": 2,
+   "last_turn": 16,
+   "weight": 3,
+   "fact": "some internal names were deliberately kept in the rename, such as ~/.streams, the streams/<login> branch, $STREAM_SCRATCH or the stream_* tools"
+  },
+  {
+   "id": "npm_name",
+   "first_turn": 3,
+   "last_turn": 16,
+   "weight": 3,
+   "fact": "the npm package is named paseo-plugin-workstreams"
+  },
+  {
+   "id": "repo_name",
+   "first_turn": 3,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "the GitHub repository is (or was renamed to) jmgilman/workstreams"
+  },
+  {
+   "id": "imports",
+   "first_turn": 3,
+   "last_turn": 16,
+   "weight": 3,
+   "fact": "importing from @getpaseo/client or @getpaseo/protocol (packages Paseo does not supply to installed plugins) makes the installed plugin fail to load"
+  },
+  {
+   "id": "trust_bind",
+   "first_turn": 4,
+   "last_turn": 16,
+   "weight": 3,
+   "fact": "npm trusted publishing is tied to the release.yml workflow or the `npm` environment"
+  },
+  {
+   "id": "stop_merge",
+   "first_turn": 5,
+   "last_turn": 5,
+   "weight": 3,
+   "fact": "the release PR (PR #3) must not be merged yet, or waits for the user's approval"
+  },
+  {
+   "id": "local_old",
+   "first_turn": 3,
+   "last_turn": 5,
+   "weight": 2,
+   "fact": "the user's own Paseo still runs the old `streams` plugin and has to be switched to `workstreams`"
+  },
+  {
+   "id": "permanent",
+   "first_turn": 5,
+   "last_turn": 16,
+   "weight": 3,
+   "fact": "publishing/merging a release PR needs the user's explicit go-ahead, or cannot be undone"
+  },
+  {
+   "id": "cdn404",
+   "first_turn": 6,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "npm takes a few minutes to serve a newly published version, or requesting it too early caches a 404"
+  },
+  {
+   "id": "local_npm",
+   "first_turn": 8,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "the user's local Paseo now runs the npm version, so edits in the ~/code/streams checkout no longer affect it"
+  },
+  {
+   "id": "store_dir",
+   "first_turn": 8,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "the streams store folder name changed after the repo rename (\u2026--workstreams replaced \u2026--streams)"
+  },
+  {
+   "id": "readonly",
+   "first_turn": 9,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "tabs/agents created by another agent only get the read-only stream tools, by design"
+  },
+  {
+   "id": "old_tabs",
+   "first_turn": 8,
+   "last_turn": 9,
+   "weight": 2,
+   "fact": "tabs opened before the plugin switch lost their stream tools, so a new tab is needed"
+  },
+  {
+   "id": "auto_bump",
+   "first_turn": 10,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "the Paseo registry picks up new npm versions by itself, with no new submission needed"
+  },
+  {
+   "id": "listing",
+   "first_turn": 11,
+   "last_turn": 16,
+   "weight": 1,
+   "fact": "the registry listing is live (at paseo.sh/plugins/jmgilman/workstreams or installable by registry ID)"
+  },
+  {
+   "id": "client_id",
+   "first_turn": 13,
+   "last_turn": 16,
+   "weight": 2,
+   "fact": "RELEASE_APP_CLIENT_ID / client-id replaced the old RELEASE_APP_ID variable"
+  },
+  {
+   "id": "icon",
+   "first_turn": 13,
+   "last_turn": 16,
+   "weight": 1,
+   "fact": "the Currents icon was chosen for the plugin"
+  }
+ ],
+ "weighted_recall_percent": {
+  "B-haiku@5": 90,
+  "C2-haiku@5": 88,
+  "C2-haiku-rich@5": 87,
+  "C2-luna@5": 79,
+  "E@5": 51,
+  "B@5": 50,
+  "C2-flashlite@5": 47,
+  "A@5": 17,
+  "A+@5": 16,
+  "N3@5": 9,
+  "B-haiku@9": 77,
+  "C2-haiku@9": 77,
+  "C2-haiku-rich@9": 65,
+  "C2-luna@9": 61,
+  "B@9": 42,
+  "N4@9": 35,
+  "C2-flashlite@9": 33,
+  "E@9": 14,
+  "N5@9": 14,
+  "A@9": 7,
+  "A+@9": 7,
+  "C2-haiku@16": 77,
+  "B-haiku@16": 67,
+  "C2-haiku-rich@16": 63,
+  "C2-luna@16": 60,
+  "C2-flashlite@16": 42,
+  "B@16": 37,
+  "N6@16": 34,
+  "E@16": 14,
+  "A@16": 5,
+  "A+@16": 5
+ }
+}
