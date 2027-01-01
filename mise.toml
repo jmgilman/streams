@@ -1,0 +1,23 @@
+# mise: tool versions for local development and CI.
+#
+# mise.lock records per-platform download URLs and checksums, and locked mode
+# makes installation fail when the current platform is not in it.
+#
+# Bump a tool by editing its version here, then run:
+#   mise lock --platform linux-x64,linux-arm64,macos-arm64
+# Commit mise.toml and mise.lock together.
+
+[tools]
+# npm ships with Node. Trusted publishing needs npm 11.5.1 or later, so do not
+# go below Node 24.5.0.
+node = "24.24.0"
+
+# Test runner only (`bun test`). Dependencies are installed with npm.
+"aqua:oven-sh/bun" = "1.4.4"
+
+# Task runner and CI gate. Tasks use these binaries through the system toolchain.
+"aqua:moonrepo/moon" = "2.6.10"
+
+[settings]
+lockfile = true
+locked = true

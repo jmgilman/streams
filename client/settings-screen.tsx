@@ -57,7 +57,7 @@ function StreamsSettingsForm({
     const { values: cur, revision: rev, save: saveFn } = latestRef.current;
     const ok = await saveFn({ ...cur, ...merged }, rev);
     if (!ok) {
-      toast.show(latestRef.current.saveError ?? "Failed to save Streams settings", {
+      toast.show(latestRef.current.saveError ?? "Failed to save Workstreams settings", {
         variant: "error",
       });
     }

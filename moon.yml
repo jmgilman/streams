@@ -1,0 +1,86 @@
+language: 'typescript'
+layer: 'application'
+
+project:
+  title: 'Workstreams'
+  description: 'Paseo plugin for portable streams, scratch space, and multi-repo workspaces.'
+
+toolchains:
+  default: 'system'
+
+fileGroups:
+  # The system toolchain does not hash tool versions, so the mise pins are
+  # inputs here too.
+  configs:
+    - 'package.json'
+    - 'package-lock.json'
+    - 'tsconfig.json'
+    - 'mise.toml'
+    - 'mise.lock'
+  sources:
+    - 'index.*.ts'
+    - 'index.*.tsx'
+    - 'client/**/*'
+    - 'server/**/*'
+    - 'shared/**/*'
+  packageFiles:
+    - 'paseo-plugin.json'
+    - 'assets/**/*'
+    - 'scripts/**/*'
+    - '*.md'
+    - 'LICENSE-*'
+
+workspace:
+  inheritedTasks:
+    include: []
+
+tasks:
+  # npm ci deletes node_modules, so it is never an input or output.
+  install:
+    command: 'npm ci --ignore-scripts'
+    inputs:
+      - '@group(configs)'
+    options:
+      cache: false
+
+  typecheck:
+    command: 'npm run typecheck'
+    deps:
+      - 'root:install'
+    inputs:
+      - '@group(sources)'
+      - '@group(configs)'
+    options:
+      cache: false
+
+  test:
+    command: 'npm test'
+    deps:
+      - 'root:install'
+    inputs:
+      - '@group(sources)'
+      - '@group(configs)'
+    options:
+      cache: false
+
+  # Inspects the npm tarball's file list and manifests. Needs no dependencies.
+  package-check:
+    command: 'node scripts/check-package.mjs'
+    inputs:
+      - '@group(sources)'
+      - '@group(configs)'
+      - '@group(packageFiles)'
+    options:
+      cache: false
+
+  check:
+    deps:
+      - 'root:typecheck'
+      - 'root:test'
+      - 'root:package-check'
+    inputs:
+      - '@group(sources)'
+      - '@group(configs)'
+      - '@group(packageFiles)'
+    options:
+      cache: false

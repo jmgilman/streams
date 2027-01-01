@@ -1,0 +1,111 @@
+# Publishes a tagged version to npm through trusted publishing, then makes the
+# draft GitHub release public. Use workflow_dispatch to retry an existing tag.
+#
+# npm's trusted publisher must match this file name and the `npm` environment.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - v*
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # Draft releases are only visible with write access.
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Resolve tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release tag must match vX.Y.Z: $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          for _ in $(seq 1 30); do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              exit 0
+            fi
+            echo "Release $TAG is not ready yet; retrying..."
+            sleep 10
+          done
+          echo "Release $TAG was not found." >&2
+          exit 1
+
+  publish-npm:
+    name: Publish to npm
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No caches here: a release must not use files written by a PR build.
+      - name: Set up mise
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: 2026.10.17
+          cache: false
+
+      - name: Run release checks
+        run: moon run root:check --summary minimal
+
+      - name: Check the package against the tag
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: node scripts/check-package.mjs "$VERSION"
+
+      - name: Publish
+        run: npm publish --access public --ignore-scripts
+
+  publish-github-release:
+    name: Publish GitHub Release
+    needs: [resolve, publish-npm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Make the release public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

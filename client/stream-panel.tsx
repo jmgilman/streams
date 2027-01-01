@@ -691,7 +691,7 @@ export function StreamPanel({
     if (ok) {
       setProjectMenuOpen(false);
       toast.show(
-        `${enabled ? "Enabled" : "Disabled"} Streams for ${data.projectName}`,
+        `${enabled ? "Enabled" : "Disabled"} Workstreams for ${data.projectName}`,
         { variant: "success" },
       );
       void query.refetch();
@@ -726,12 +726,12 @@ export function StreamPanel({
       <ScrollView style={styles.root} contentContainerStyle={styles.disabledWrap}>
         <View style={styles.titleRow}>
           <Icon name="Layers" size={16} color={colors.foreground} />
-          <Text style={styles.streamTitle}>Streams disabled for {data.projectName}</Text>
+          <Text style={styles.streamTitle}>Workstreams disabled for {data.projectName}</Text>
         </View>
         <Text style={styles.muted}>
           {autoEnableOn
-            ? "Streams was disabled for this project. Re-enable it to bind workspaces, expose $STREAM_SCRATCH, and inject stream context into new agent tabs."
-            : "Auto-enable is off. Enable Streams for this project to bind workspaces, expose $STREAM_SCRATCH, and inject stream context into new agent tabs."}
+            ? "Workstreams was disabled for this project. Re-enable it to bind workspaces, expose $STREAM_SCRATCH, and inject stream context into new agent tabs."
+            : "Auto-enable is off. Enable Workstreams for this project to bind workspaces, expose $STREAM_SCRATCH, and inject stream context into new agent tabs."}
         </Text>
         <View style={styles.actionRow}>
           {targetRoot && settings.status === "ready" ? (
@@ -751,7 +751,7 @@ export function StreamPanel({
           ) : null}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Open Streams settings"
+            accessibilityLabel="Open Workstreams settings"
             style={({ hovered, pressed }: HoverableState) => [
               styles.secondaryButton,
               hovered || pressed ? { backgroundColor: colors.surface2 } : null,
@@ -764,7 +764,7 @@ export function StreamPanel({
         </View>
         {!targetRoot ? (
           <Text style={styles.muted}>
-            This workspace has no project directory on disk, so Streams cannot be enabled for it.
+            This workspace has no project directory on disk, so Workstreams cannot be enabled for it.
           </Text>
         ) : null}
       </ScrollView>
@@ -817,7 +817,7 @@ export function StreamPanel({
             ) : null}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Project and Streams settings"
+              accessibilityLabel="Project and Workstreams settings"
               accessibilityState={{ expanded: projectMenuOpen }}
               style={({ hovered, pressed }: HoverableState) => [
                 styles.iconButton,
