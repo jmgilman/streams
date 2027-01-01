@@ -1,8 +1,8 @@
 # Set up v0.1.0 release publishing flow
 
-**Goal:** Publish the plugin as Workstreams v0.1.0 on npm and list it in the Paseo registry.
+**Goal:** Publish the plugin as Workstreams on npm and list it in the Paseo registry.
 
-**Status:** Done. v0.1.0 is live on npm and listed in the Paseo registry. `paseo plugin add jmgilman/workstreams` was tested in a separate Paseo.
+**Status:** Done. 0.1.1 is the latest version on npm. The registry listing shows 0.1.0 until the registry reviews 0.1.1.
 
 **Key facts**
 - Plugin ID `workstreams`, npm package `paseo-plugin-workstreams`, repo `jmgilman/workstreams`.
