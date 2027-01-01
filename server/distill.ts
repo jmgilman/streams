@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { type ProjectIdentity, getHostLabel } from "./git";
 import type { AgentTimelineItem, PaseoApi } from "./paseo";
 import type { StreamsStore } from "./store";
@@ -8,8 +7,10 @@ const MAX_USER_MSG_CHARS = 2_000;
 const MAX_ASSISTANT_MSG_CHARS = 6_000;
 const MIN_SUBSTANTIVE_ASSISTANT_CHARS = 120;
 const DISTILL_TIMEOUT_MS = 90_000;
+const PURGE_GUARD_MIN_ITEMS = 12;
 
 const FAST_MODEL_PATTERNS: readonly RegExp[] = [
+  /claude-haiku-5-5/i,
   /gemini.*flash-lite/i,
   /claude-haiku-4-5/i,
   /claude-haiku/i,
@@ -19,19 +20,17 @@ const FAST_MODEL_PATTERNS: readonly RegExp[] = [
 
 const SAFE_MODE_PREFERENCE: readonly string[] = ["ask", "plan", "default"];
 
-export const DistillationOutputSchema = z.object({
-  skip: z.boolean().default(false),
-  thread: z
-    .object({
-      title: z.string().min(1),
-      summary: z.string().min(1),
-      notes: z.string().min(1),
-    })
-    .optional(),
-  brief: z.string().nullable().optional(),
-});
+const NOTE_SECTIONS = ["Decisions & constraints", "State", "Learned", "Open"] as const;
 
-export type DistillationOutput = z.output<typeof DistillationOutputSchema>;
+/** One distiller pass: edits to the numbered items of the existing notes. */
+export interface DistillationEdit {
+  title: string;
+  summary: string;
+  /** Item numbers as shown by `numberNoteItems`. */
+  remove: number[];
+  add: Array<{ section: string; items: string[] }>;
+  brief: string | null;
+}
 
 export interface TimelineEntryLike {
   item: AgentTimelineItem;
@@ -111,70 +110,98 @@ export function isDigestSubstantive(digest: TimelineDigest): boolean {
   return digest.assistantChars >= MIN_SUBSTANTIVE_ASSISTANT_CHARS;
 }
 
-function extractBalancedJsonObjects(text: string): string[] {
-  const results: string[] = [];
-  let depth = 0;
-  let start = -1;
-  let inString = false;
-  let escaped = false;
+const ITEM_START = /^(?:[-*]|\d+\.)\s+/;
 
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === "{") {
-      if (depth === 0) start = i;
-      depth += 1;
-    } else if (ch === "}") {
-      if (depth > 0) {
-        depth -= 1;
-        if (depth === 0 && start !== -1) {
-          results.push(text.slice(start, i + 1));
-          start = -1;
-        }
-      }
-    }
+/** Groups lines so that each top-level list item carries its indented continuation lines. */
+function splitNoteBlocks(notes: string): Array<{ item: boolean; lines: string[] }> {
+  const blocks: Array<{ item: boolean; lines: string[] }> = [];
+  for (const line of notes.split(/\r?\n/)) {
+    const last = blocks[blocks.length - 1];
+    if (ITEM_START.test(line)) blocks.push({ item: true, lines: [line] });
+    else if (last?.item && /^\s+\S/.test(line)) last.lines.push(line);
+    else blocks.push({ item: false, lines: [line] });
   }
-
-  return results;
+  return blocks;
 }
 
-export function parseDistillationOutput(raw: string): DistillationOutput | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
+/** Prefixes every top-level list item with the number the distiller uses to refer to it. */
+export function numberNoteItems(notes: string): string {
+  let next = 1;
+  return splitNoteBlocks(notes)
+    .map(({ item, lines }) =>
+      item ? [`[${next++}] ${lines[0]!.replace(ITEM_START, "")}`, ...lines.slice(1)].join("\n") : lines.join("\n"),
+    )
+    .join("\n");
+}
 
-  const candidates: string[] = [trimmed];
-  const unfenced = trimmed
-    .replace(/^```(?:json)?\s*\r?\n?/i, "")
-    .replace(/\r?\n?```\s*$/, "")
-    .trim();
-  if (unfenced && unfenced !== trimmed) {
-    candidates.push(unfenced);
+/**
+ * Applies an edit. Items the edit does not remove are kept verbatim. Models occasionally list nearly every item for
+ * removal; no single turn invalidates most of a long note, so such a list is ignored and only the additions apply.
+ */
+export function applyNotesEdit(notes: string, edit: Pick<DistillationEdit, "remove" | "add">): string {
+  const blocks = splitNoteBlocks(notes);
+  const itemCount = blocks.filter(({ item }) => item).length;
+  const requested = new Set(edit.remove);
+  const isPurge = itemCount >= PURGE_GUARD_MIN_ITEMS && requested.size > itemCount / 2;
+  const removed = isPurge ? new Set<number>() : requested;
+  let index = 0;
+  const sections: Array<{ heading: string | null; lines: string[] }> = [{ heading: null, lines: [] }];
+  for (const { item, lines } of blocks) {
+    const heading = item ? undefined : /^##\s+(.+?)\s*$/.exec(lines[0]!)?.[1];
+    if (heading) {
+      sections.push({ heading, lines: [] });
+      continue;
+    }
+    if (item && removed.has(++index)) continue;
+    sections[sections.length - 1]!.lines.push(
+      ...(item ? [lines[0]!.replace(ITEM_START, "- "), ...lines.slice(1)] : lines),
+    );
   }
-  candidates.push(...extractBalancedJsonObjects(trimmed));
 
-  for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate) as unknown;
-      const validated = DistillationOutputSchema.safeParse(parsed);
-      if (validated.success) return validated.data;
-    } catch {
-      // Try next candidate.
+  for (const { section, items } of edit.add) {
+    let target = sections.find((s) => s.heading?.toLowerCase() === section.toLowerCase());
+    if (!target) {
+      target = { heading: section, lines: [] };
+      sections.push(target);
+    }
+    while (target.lines.length > 0 && !target.lines[target.lines.length - 1]!.trim()) target.lines.pop();
+    target.lines.push(...items.map((text) => `- ${text}`));
+  }
+
+  return sections
+    .map(({ heading, lines }) => ({ heading, body: lines.join("\n").trim() }))
+    .filter(({ body }) => body)
+    .map(({ heading, body }) => (heading ? `## ${heading}\n${body}` : body))
+    .join("\n\n");
+}
+
+/** Returns "skip" when the turn added nothing, or null when the response is not a usable edit. */
+export function parseDistillationEdit(raw: string): DistillationEdit | "skip" | null {
+  const text = raw
+    .trim()
+    .replace(/^```\w*\s*\n/, "")
+    .replace(/\n```\s*$/, "");
+  if (/^SKIP\s*$/i.test(text)) return "skip";
+
+  const [edits = "", brief = ""] = text.split(/^=+\s*BRIEF\s*=+\s*$/im);
+  const title = /^TITLE:\s*(.+)$/im.exec(edits)?.[1]?.trim();
+  const summary = /^SUMMARY:\s*(.+)$/im.exec(edits)?.[1]?.trim();
+  if (!title || !summary) return null;
+
+  const remove = (/^REMOVE:(.*)$/im.exec(edits)?.[1]?.match(/\d+/g) ?? []).map(Number);
+  const add: DistillationEdit["add"] = [];
+  for (const { item, lines } of splitNoteBlocks(edits)) {
+    const heading = item ? undefined : /^##\s+(.+?)\s*$/.exec(lines[0]!)?.[1];
+    if (heading) {
+      const section = NOTE_SECTIONS.find((name) => name.toLowerCase() === heading.toLowerCase());
+      add.push({ section: section ?? heading, items: [] });
+    } else if (item) {
+      const first = lines[0]!.replace(ITEM_START, "").replace(/^\[\d+\]\s+/, "");
+      add[add.length - 1]?.items.push([first, ...lines.slice(1)].join("\n"));
     }
   }
 
-  return null;
+  return { title, summary, remove, add: add.filter(({ items }) => items.length > 0), brief: brief.trim() || null };
 }
 
 export interface ModelCandidate {
@@ -220,30 +247,42 @@ function pickLightThinkingOption(
   return undefined;
 }
 
-const DISTILL_SYSTEM_PROMPT = `You are a silent background notes distiller for the Workstreams Paseo plugin.
-Your ONLY job is to distill an agent thread's recent work into concise, portable continuation notes so a fresh agent (possibly on another machine) can pick up immediately.
+export const DISTILL_SYSTEM_PROMPT = `You maintain the handoff notes for one coding-agent thread. After each turn you get the existing notes, with a number on every item, and the new activity. You reply with edits. Items you do not list under REMOVE stay exactly as they are. The reader is a fresh agent, possibly on another machine, who has the repository and these notes but cannot see the conversation.
+
+Reply in exactly this plain-text format, with nothing before or after it:
+
+TITLE: 3-7 words naming this thread's task. Keep the existing title unless the task itself changed.
+SUMMARY: one line, at most 160 characters: current status and what happens next
+REMOVE: 4, 9
+## Decisions & constraints
+- new item
+## State
+- new item
+## Learned
+- new item
+## Open
+- new item
+=== BRIEF ===
+the full new stream brief
+
+- REMOVE lists items that the new activity shows are finished with no lasting consequence, no longer true, or replaced by an item you are adding. Not being mentioned this turn is not a reason to remove an item. Write "REMOVE: none" if there are none.
+- To change an item, remove it and add the corrected version, keeping the details that are still true. Do not add something the notes already say.
+- Leave out any section that gets no new item.
+- Leave out BRIEF unless the stream's goal, status or decisions changed, or its brief is still empty. It replaces the old brief: at most 35 lines covering Goal, Status, Decisions and Blockers.
+- If the turn added nothing worth recording, reply with only the word SKIP.
+
+What goes where. One fact per item, in plain words, with exact names, IDs, paths, commands and numbers, and the reason when there is one:
+- Decisions & constraints: choices the user made or approved and why; limits the user set, such as "do not merge yet" or "ask before publishing"; rejected options and why.
+- State: what exists now and where: PRs, versions, branches, external settings, deadlines. Say what was actually checked and what was not tested.
+- Learned: surprises, causes of failures, approaches that did not work, workarounds. These outlive the task, so they are the last thing to remove.
+- Open: remaining work, who it waits on, and anything that needs the user's approval or cannot be undone. Remove these as soon as they are done.
 
 Rules:
-- NEVER call any tools. Do NOT read or modify files.
-- Output ONLY a single valid JSON object matching the schema below — no surrounding prose.
-- Be concrete and terse: exact file paths, symbols, findings, decisions, bugs, PRs/commits, and next steps. No filler or narration.
-- "thread.title" MUST name THIS thread's specific task/topic (e.g. "Streams MVP code review", "Auth token refresh fix"). NEVER copy the parent Stream/Workspace title.
-- If existing thread notes are provided, MERGE and REFINE them into a clean cumulative snapshot: preserve concise summaries of prior completed milestones/decisions from earlier in this thread while integrating the new turn's progress (only drop items that were superseded or invalidated).
-- Set "skip": true ONLY if the turn was trivial chatter with no durable technical information.
-- Set "brief" to an updated stream brief (<= 35 lines markdown: Goal, Status, Decisions, Blockers) ONLY if the stream-level status or decisions materially changed; otherwise set "brief": null.
+- Record only what the input supports. If the agent planned or offered something, do not write that it happened.
+- Leave out narration, tool counts, and facts a reader could get from the repository in seconds.
+- Never call tools.`;
 
-Output JSON schema:
-{
-  "skip": false,
-  "thread": {
-    "title": "Short 3-7 word title for THIS thread's specific task",
-    "summary": "Single crisp line (<= 160 chars) summarizing outcome/status",
-    "notes": "## Summary\\n...\\n\\n## Key Findings / Changes\\n- ...\\n\\n## Next Steps\\n- ..."
-  },
-  "brief": null
-}`;
-
-function buildDistillUserPrompt(params: {
+export function buildDistillUserPrompt(params: {
   projectName: string;
   workspaceTitle: string;
   streamNumber: number | null;
@@ -264,14 +303,14 @@ function buildDistillUserPrompt(params: {
 
   if (params.existingThread) {
     sections.push(
-      `## Existing Thread Notes\nTitle: ${params.existingThread.title}\nSummary: ${params.existingThread.summary}\n\n${params.existingThread.body.trim()}`,
+      `## Existing Thread Notes\nTitle: ${params.existingThread.title}\nSummary: ${params.existingThread.summary}\n\n${numberNoteItems(params.existingThread.body.trim())}`,
     );
   } else {
     sections.push("## Existing Thread Notes\n(none yet — this is the first checkpoint for this thread)");
   }
 
   sections.push(`## New Thread Activity\n${params.transcript}`);
-  sections.push("Return ONLY the JSON object.");
+  sections.push("Reply with the edits only.");
   return sections.join("\n\n");
 }
 
@@ -337,7 +376,6 @@ export async function distillAgentThread(params: {
   agentId: string;
   agentProvider: string;
   agentCwd: string;
-  agentTitle: string | null;
   configuredProvider: string;
   afterSeq: number;
   markArchived?: boolean;
@@ -352,7 +390,6 @@ export async function distillAgentThread(params: {
     agentId,
     agentProvider,
     agentCwd,
-    agentTitle,
     configuredProvider,
     afterSeq,
     markArchived = false,
@@ -421,7 +458,7 @@ export async function distillAgentThread(params: {
       toolPolicy: {
         preapproved: [],
         unmatched: "deny",
-        denyMessage: "Tools are disabled during background distillation. Output only the requested JSON object.",
+        denyMessage: "Tools are disabled during background distillation. Reply with the edits only.",
       },
     },
     cwd: agentCwd,
@@ -458,11 +495,11 @@ export async function distillAgentThread(params: {
     });
   }
 
-  const parsed = parseDistillationOutput(rawResponse);
+  const parsed = parseDistillationEdit(rawResponse);
   if (!parsed) {
-    return { status: "error", reason: "invalid-json", maxSeq: effectiveAfterSeq };
+    return { status: "error", reason: "invalid-response", maxSeq: effectiveAfterSeq };
   }
-  if (parsed.skip || !parsed.thread) {
+  if (parsed === "skip") {
     return { status: "skipped", reason: "model-skip", maxSeq: digest.maxSeq };
   }
 
@@ -472,9 +509,9 @@ export async function distillAgentThread(params: {
     workspaceId,
     workspaceTitle,
     agentId,
-    title: parsed.thread.title.trim() || agentTitle || "Thread",
-    summary: parsed.thread.summary.trim(),
-    notes: parsed.thread.notes.trim(),
+    title: parsed.title,
+    summary: parsed.summary,
+    notes: applyNotesEdit(existingThreadDoc?.entry.body ?? "", parsed),
     ...(markArchived ? { status: "archived" as const } : {}),
     expectedUpdatedAt: expectedThreadUpdatedAt,
     lastDistilledSeq: digest.maxSeq,
@@ -489,7 +526,7 @@ export async function distillAgentThread(params: {
   }
 
   let updatedBrief = false;
-  if (parsed.brief && parsed.brief.trim()) {
+  if (parsed.brief) {
     const briefRes = await store.updateBrief({
       identity,
       branchName,

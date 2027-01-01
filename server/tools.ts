@@ -33,11 +33,11 @@ export function createStreamTools(deps: StreamToolDeps): AgentToolDefinition[] {
     name: "stream_checkpoint",
     title: "Update Thread Checkpoint",
     description:
-      "Record or update THIS tab's refined continuation notes (single-writer per tab). Include decisions, key findings, file/PR refs, and what a fresh agent on another machine needs to pick up from here.",
+      "Save THIS tab's handoff notes (single-writer per tab) for a fresh agent, possibly on another machine, who cannot see this conversation. Saving REPLACES the previous notes, so start from them (read them with stream_read_thread if you no longer have them) and carry forward every item that still matters. Remove an item only when it is finished with no lasting consequence, no longer true, or replaced. Cover: decisions and limits the user set, with reasons; current state, and what was or was not verified; lessons learned and approaches that failed; open work, including anything that needs the user's approval.",
     input: z.object({
       title: z.string().min(1).optional().describe("Short descriptive title for this thread."),
       summary: z.string().min(1).describe("One-line summary of this thread's current state or outcome."),
-      notes: z.string().min(1).describe("Refined markdown continuation notes for this thread."),
+      notes: z.string().min(1).describe("The full updated notes in markdown. Anything left out is lost."),
     }),
     async execute(input, ctx) {
       const [workspaceTitle, branchName] = await Promise.all([getWorkspaceTitle(), getBranchName()]);
