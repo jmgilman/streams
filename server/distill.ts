@@ -1,7 +1,6 @@
-import type { PaseoApi } from "@getpaseo/client";
-import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 import { type ProjectIdentity, getHostLabel } from "./git";
+import type { AgentTimelineItem, PaseoApi } from "./paseo";
 import type { StreamsStore } from "./store";
 
 const MAX_DIGEST_CHARS = 16_000;
@@ -221,7 +220,7 @@ function pickLightThinkingOption(
   return undefined;
 }
 
-const DISTILL_SYSTEM_PROMPT = `You are a silent background notes distiller for the Streams Paseo plugin.
+const DISTILL_SYSTEM_PROMPT = `You are a silent background notes distiller for the Workstreams Paseo plugin.
 Your ONLY job is to distill an agent thread's recent work into concise, portable continuation notes so a fresh agent (possibly on another machine) can pick up immediately.
 
 Rules:
@@ -426,7 +425,7 @@ export async function distillAgentThread(params: {
       },
     },
     cwd: agentCwd,
-    title: "Streams distiller",
+    title: "Workstreams distiller",
     background: true,
     autoArchive: true,
     prompt: userPrompt,

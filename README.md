@@ -1,8 +1,8 @@
-# streams
+# Workstreams
 
 Portable context, scratch-space, and multi-repo workspace orchestration for [Paseo](https://paseo.sh).
 
-Streams maps Paseo's native primitives onto an orphan git branch (`streams/<login>`) per repository so multi-agent work stays discoverable across tabs and machines without polluting the repository working tree.
+Workstreams maps Paseo's native primitives onto an orphan git branch (`streams/<login>`) per repository so multi-agent work stays discoverable across tabs and machines without polluting the repository working tree.
 
 ## Mental Model
 
@@ -13,17 +13,17 @@ Streams maps Paseo's native primitives onto an orphan git branch (`streams/<logi
 
 ## Installation
 
-Install directly from GitHub via the Paseo CLI:
+Install from npm via the Paseo CLI:
 
 ```bash
-paseo plugin install git:jmgilman/streams
+paseo plugin install npm:paseo-plugin-workstreams
 ```
 
 Or install from a local checkout for development:
 
 ```bash
-git clone https://github.com/jmgilman/streams.git
-cd streams
+git clone https://github.com/jmgilman/workstreams.git
+cd workstreams
 npm install
 paseo plugin install "$PWD"
 ```
@@ -42,7 +42,7 @@ paseo plugin ls
    - `$STREAM_SCRATCH` exported in its environment for small portable working artifacts
    - The current stream's `brief.md`, sibling thread summaries (with live `agentId` for same-machine messaging), and other active streams
    - Stream tools: `stream_checkpoint`, `stream_brief_update`, `stream_set_resolution`, `stream_read_thread`, `stream_inspect`, `stream_search`
-4. Open the **Streams** sidebar screen to browse, filter, and search streams across all projects.
+4. Open the **Workstreams** sidebar screen to browse, filter, and search streams across all projects.
 
 ## Storage & Sync
 
@@ -74,11 +74,11 @@ Each project gets a standalone single-branch clone under `~/.streams/projects/<s
 
 ## Configuration
 
-Open global settings via the **Stream** panel gear menu (**All Settings…**), the **Streams** screen toolbar, Command Center (**Streams Settings**), or Paseo **Settings → Plugins → Streams**.
+Open global settings via the **Stream** panel gear menu (**All Settings…**), the **Workstreams** screen toolbar, Command Center (**Workstreams Settings**), or Paseo **Settings → Plugins → Workstreams**.
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| Auto-enable for all projects | Off | Enable Streams automatically on all projects (opt-out per project) instead of opt-in per project |
+| Auto-enable for all projects | Off | Enable Workstreams automatically on all projects (opt-out per project) instead of opt-in per project |
 | Store root | `~/.streams` | Directory for orphan store clones and staging scratch |
 | Composed workspaces directory | `~/.streams/ws` | Directory for isolated multi-repo checkouts |
 | Orphan branch prefix | `streams` | Remote branch name `<prefix>/<login>` |
@@ -89,11 +89,17 @@ Open global settings via the **Stream** panel gear menu (**All Settings…**), t
 
 ## Development
 
+[mise](https://mise.jdx.dev) installs the pinned Node, Bun, and moon versions. `moon run check` runs the same typecheck, tests, and package check as CI.
+
 ```bash
-npm run typecheck
-bun test
-paseo plugin reload streams
+mise install
+moon run check
+paseo plugin reload workstreams
 ```
+
+### Releasing
+
+Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org). release-please keeps a release PR open with the next version and changelog, and the release dry run executes on that PR. Merging it tags the version, and `release.yml` publishes the tag to npm and makes the GitHub release public.
 
 ## License
 

@@ -1,0 +1,42 @@
+# Rehearses the npm publish on Release Please PRs without uploading anything.
+# The trigger covers every PR so the check still reports as skipped on ordinary
+# ones. It cannot prove that npm accepts the trusted publishing login.
+
+name: Release Dry Run
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  npm-dry-run:
+    name: npm Publish Dry Run
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: 2026.10.17
+          cache: true
+
+      - name: Run release checks
+        run: moon run root:check --summary minimal
+
+      - name: Check the package against the version being released
+        run: node scripts/check-package.mjs "$(jq -er '."."' .release-please-manifest.json)"
+
+      - name: Rehearse npm publish
+        run: npm publish --dry-run --access public --ignore-scripts

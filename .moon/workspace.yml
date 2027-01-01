@@ -1,0 +1,12 @@
+projects:
+  root: '.'
+
+defaultProject: 'root'
+
+vcs:
+  defaultBranch: 'main'
+  provider: 'github'
+
+# Dependencies are installed by the explicit `install` task.
+pipeline:
+  installDependencies: false

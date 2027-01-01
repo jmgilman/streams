@@ -1,0 +1,2 @@
+# Tool versions are managed by mise.toml and mise.lock. Tasks use the system
+# toolchain so moon never installs a second Node or Bun.

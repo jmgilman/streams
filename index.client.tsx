@@ -37,22 +37,22 @@ export default function contribute(client: PluginClientContext) {
     }),
     client.addScreen({
       id: "streams",
-      title: "Streams",
+      title: "Workstreams",
       Component: StreamsScreen,
     }),
     client.addScreen({
       id: "settings",
-      title: "Streams Settings",
+      title: "Workstreams Settings",
       Component: StreamsSettingsPage,
     }),
     client.addSidebarHeaderItem({
       id: "streams",
-      title: "Streams",
+      title: "Workstreams",
       Component: StreamsSidebarItem,
     }),
     client.addSettingsScreen({
       id: "streams",
-      title: "Streams",
+      title: "Workstreams",
       icon: "Layers",
       Component: StreamsSettingsScreen,
     }),
@@ -77,7 +77,7 @@ export default function contribute(client: PluginClientContext) {
     }),
     client.addCommandCenterItem({
       id: "open-streams-settings",
-      title: "Streams Settings",
+      title: "Workstreams Settings",
       icon: "Settings",
       context: "global",
       onSelect({ openScreen }) {

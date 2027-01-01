@@ -177,7 +177,7 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
       settings.revision,
     );
     if (ok) {
-      toast.show(`Enabled Streams for ${proj.projectName}`, { variant: "success" });
+      toast.show(`Enabled Workstreams for ${proj.projectName}`, { variant: "success" });
       void listQuery.refetch();
     } else {
       toast.show(settings.saveError ?? "Failed to update settings", { variant: "error" });
@@ -670,7 +670,7 @@ export function StreamsScreen({ theme, layout, params, navigation, openScreen }:
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Streams settings"
+            accessibilityLabel="Workstreams settings"
             style={({ hovered, pressed }: HoverableState) => [
               styles.chip,
               hovered || pressed ? { backgroundColor: colors.surface2 } : null,

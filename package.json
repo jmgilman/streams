@@ -1,16 +1,35 @@
 {
-  "name": "streams",
-  "private": true,
+  "name": "paseo-plugin-workstreams",
   "version": "0.1.0",
+  "description": "Paseo plugin that keeps briefs, thread notes and scratch files for each workspace on a git branch.",
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "workstreams",
+    "agents",
+    "workspaces"
+  ],
+  "author": "Joshua Gilman",
+  "license": "(MIT OR Apache-2.0)",
+  "homepage": "https://github.com/jmgilman/workstreams#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jmgilman/workstreams.git"
+  },
+  "bugs": "https://github.com/jmgilman/workstreams/issues",
   "files": [
     "paseo-plugin.json",
-    "index.client.ts",
     "index.client.tsx",
     "index.server.ts",
-    "index.server.tsx",
     "client/",
     "server/",
-    "shared/"
+    "shared/",
+    "assets/",
+    "OVERVIEW.md",
+    "CHANGELOG.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "!**/__tests__/"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

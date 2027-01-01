@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync, watch, type FSWatcher } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   type ProjectStreamsOverview,
@@ -40,6 +39,7 @@ import {
   resolveProjectIdentity,
   sanitizeBranchSegment,
 } from "./server/git";
+import type { PaseoApi } from "./server/paseo";
 import { buildStreamSystemPrompt, type ParentThreadContext } from "./server/prompt";
 import { type LiveAgentIndex, StreamsStore, formatStreamDir } from "./server/store";
 import { createStreamTools } from "./server/tools";
