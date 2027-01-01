@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  applyNotesEdit,
   formatTimelineDigest,
   isDigestSubstantive,
-  parseDistillationOutput,
+  numberNoteItems,
+  parseDistillationEdit,
   pickFastDistillModel,
   type TimelineEntryLike,
 } from "../distill";
@@ -66,55 +68,96 @@ describe("Background distillation helpers", () => {
     assert.equal(isDigestSubstantive(trivial), false);
   });
 
-  test("parseDistillationOutput handles fenced JSON and prose-wrapped JSON", () => {
-    const fenced = [
-      "Here is the distilled output:",
-      "```json",
-      JSON.stringify({
-        skip: false,
-        thread: {
-          title: "MVP code review",
-          summary: "Flagged 3 issues across git sync and panel watchers.",
-          notes: "## Findings\n- Fix watcher cleanup on rename",
-        },
-        brief: null,
-      }),
-      "```",
-    ].join("\n");
+  const NOTES = [
+    "Free text above the sections.",
+    "",
+    "## State",
+    "- PR #2 is open",
+    "- Config lives in `a.json`",
+    "  - nested detail",
+    "",
+    "## Custom heading",
+    "1. First step",
+    "2. Second step",
+  ].join("\n");
 
-    const parsed = parseDistillationOutput(fenced);
-    assert.ok(parsed);
-    assert.equal(parsed.skip, false);
-    assert.equal(parsed.thread?.title, "MVP code review");
-    assert.equal(parsed.brief, null);
+  test("an edit keeps every item it does not remove, including hand-written sections", () => {
+    assert.match(numberNoteItems(NOTES), /\[1\] PR #2 is open\n\[2\] Config lives in `a\.json`\n {2}- nested detail/);
+    assert.match(numberNoteItems(NOTES), /\[4\] Second step/);
 
-    const skipped = parseDistillationOutput('{"skip": true}');
-    assert.ok(skipped);
-    assert.equal(skipped.skip, true);
-    assert.equal(parseDistillationOutput("not json at all"), null);
-
-    // Inner code fences inside JSON notes + trailing prose with braces.
-    const nestedFence = [
-      "```json",
-      JSON.stringify({
-        skip: false,
-        thread: {
-          title: "Git sync fix",
-          summary: "Moved local ignores to .git/info/exclude.",
-          notes: "Example:\n```ts\nconst x = { a: 1 };\n```",
-        },
-        brief: null,
-      }),
-      "```",
-      "Done (note: {not json}).",
-    ].join("\n");
-    const parsedNested = parseDistillationOutput(nestedFence);
-    assert.ok(parsedNested);
-    assert.equal(parsedNested.thread?.title, "Git sync fix");
-    assert.match(parsedNested.thread?.notes ?? "", /const x = \{ a: 1 \}/);
+    const edit = parseDistillationEdit(
+      [
+        "```text",
+        "TITLE: Git sync fix",
+        "SUMMARY: PR #2 merged; release next",
+        "REMOVE: [1], 3",
+        "## State",
+        '- PR #2 merged with `{ unmatched: "deny" }`',
+        "## Open",
+        "- [4] Ask before publishing",
+        "```",
+      ].join("\n"),
+    );
+    assert.ok(edit && edit !== "skip");
+    assert.equal(edit.title, "Git sync fix");
+    assert.equal(edit.brief, null);
+    assert.equal(
+      applyNotesEdit(NOTES, edit),
+      [
+        "Free text above the sections.",
+        "",
+        "## State",
+        "- Config lives in `a.json`",
+        "  - nested detail",
+        '- PR #2 merged with `{ unmatched: "deny" }`',
+        "",
+        "## Custom heading",
+        "- Second step",
+        "",
+        "## Open",
+        "- Ask before publishing",
+      ].join("\n"),
+    );
   });
 
-  test("pickFastDistillModel prefers flash-lite / haiku and light thinking option", () => {
+  test("an edit that would purge most of a long note only adds", () => {
+    const long = ["## State", ...Array.from({ length: 12 }, (_, i) => `- fact ${i + 1}`)].join("\n");
+    const add = [{ section: "State", items: ["new fact"] }];
+    const purged = applyNotesEdit(long, { remove: [1, 2, 3, 4, 5, 6, 7], add });
+    assert.equal(purged, `${long}\n- new fact`);
+    const half = applyNotesEdit(long, { remove: [1, 2, 3, 4, 5, 6], add });
+    assert.doesNotMatch(half, /- fact 6\n/);
+    assert.match(half, /- fact 7\n/);
+  });
+
+  test("parseDistillationEdit separates the brief and ignores numbers outside REMOVE", () => {
+    const edit = parseDistillationEdit(
+      "TITLE: T\nSummary: S 7\nREMOVE: none\n=== BRIEF ===\n# Goal\n- Ship 2 things\n",
+    );
+    assert.deepEqual(edit, { title: "T", summary: "S 7", remove: [], add: [], brief: "# Goal\n- Ship 2 things" });
+  });
+
+  test("parseDistillationEdit distinguishes a skip from an unusable response", () => {
+    assert.equal(parseDistillationEdit("SKIP"), "skip");
+    assert.equal(parseDistillationEdit("I could not process this."), null);
+    assert.equal(parseDistillationEdit('{"title": "JSON instead"}'), null);
+  });
+
+  test("pickFastDistillModel prefers Haiku 5.5 over flash-lite", () => {
+    const picked = pickFastDistillModel(
+      "omp",
+      [
+        { id: "google-ai-ultra/gemini-3.5-flash-lite", thinkingOptions: [{ id: "minimal" }] },
+        { id: "anthropic/claude-haiku-4-5", thinkingOptions: [{ id: "minimal" }] },
+        { id: "anthropic/claude-haiku-5-5", thinkingOptions: [{ id: "low" }, { id: "high" }] },
+      ],
+      "google-ai-ultra/gemini-3.5-flash-lite",
+    );
+    assert.equal(picked.provider, "omp/anthropic/claude-haiku-5-5");
+    assert.equal(picked.thinkingOptionId, "low");
+  });
+
+  test("pickFastDistillModel falls back to flash-lite without Haiku 5.5", () => {
     const picked = pickFastDistillModel(
       "omp",
       [

@@ -684,7 +684,6 @@ export default function contribute(server: PluginServerContext) {
       workspaceId: string;
       provider: string;
       cwd: string;
-      title: string | null;
     };
     info: WorkspaceInfo;
     identity: ProjectIdentity;
@@ -713,7 +712,6 @@ export default function contribute(server: PluginServerContext) {
           agentId: agent.id,
           agentProvider: agent.provider,
           agentCwd: agent.cwd || info.cwd,
-          agentTitle: agent.title,
           configuredProvider: currentSettings.distillProvider,
           afterSeq,
           markArchived,
@@ -764,7 +762,6 @@ export default function contribute(server: PluginServerContext) {
       workspaceId: string;
       provider: string;
       cwd: string;
-      title: string | null;
     };
     info: WorkspaceInfo;
     identity: ProjectIdentity;
@@ -827,7 +824,6 @@ export default function contribute(server: PluginServerContext) {
         workspaceId: agent.workspaceId,
         provider: agent.provider,
         cwd: agent.cwd,
-        title: agent.title,
       },
       info,
       identity,
@@ -854,7 +850,6 @@ export default function contribute(server: PluginServerContext) {
           workspaceId: agent.workspaceId,
           provider: agent.provider,
           cwd: agent.cwd,
-          title: agent.title,
         },
         info,
         identity,

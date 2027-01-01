@@ -69,7 +69,7 @@ Each project gets a standalone single-branch clone under `~/.streams/projects/<s
 ## Features
 
 - **Stream Explorer Panel:** Sticky header with stream number, branch, Sync, project menu (multi-repo toggle, disable project, global settings), and outcome picker; collapsible sections for **Repos**, **Brief**, **Scratch** file tree, **Threads**, and **Other Streams**.
-- **Background Auto-Distillation:** After substantive turns (and on tab archive), a hidden background pass distills refined continuation notes into `threads/NN.md` so another machine can pick up the thread without raw transcript transfer.
+- **Background Auto-Distillation:** After substantive turns (and on tab archive), a hidden background pass updates the thread's notes in `threads/NN.md` so another machine can pick up the thread without raw transcript transfer. Each pass only adds items and removes outdated ones, so earlier decisions, limits, and lessons stay in the notes.
 - **Multi-Repo Composed Workspaces:** Enable **Multi-repo workspaces** from a project's Stream panel gear menu to create isolated per-stream checkouts under `~/.streams/ws/<project>/<id>/` (detached git worktrees for child repos, symlinked top-level files), with a **Repos** section showing per-repo status, refresh for newly cloned repos, PR badges, and live diff tabs.
 
 ## Configuration
@@ -85,7 +85,7 @@ Open global settings via the **Stream** panel gear menu (**All Settings…**), t
 | Max synced scratch file size | `2` MB | Larger scratch files stay local-only |
 | Auto-sync orphan branch | On | Debounced background commit and push |
 | Auto-distill thread notes | On | Background thread note distillation after turns and on archive |
-| Distiller provider/model | Auto | Optional `provider/model` override for distillation |
+| Distiller provider/model | Auto | Optional `provider/model` override for distillation. Auto prefers Claude Haiku 5.5, then another fast model on the agent's provider |
 
 ## Development
 

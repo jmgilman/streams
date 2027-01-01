@@ -199,7 +199,7 @@ function StreamsSettingsForm({
           />
           <SettingsInput
             label="Distiller provider/model (optional)"
-            hint="Leave blank to auto-pick a fast model on the agent's provider (e.g. omp/google-ai-ultra/gemini-3.5-flash-lite)."
+            hint="Leave blank to auto-pick a fast model on the agent's provider (e.g. omp/anthropic/claude-haiku-5-5)."
             initialValue={values.distillProvider}
             placeholder="Auto"
             onChangeText={(next) => {
