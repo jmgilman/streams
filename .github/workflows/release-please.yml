@@ -2,7 +2,7 @@
 # GitHub release; release.yml publishes from the tag.
 #
 # Required settings:
-# - vars.RELEASE_APP_ID
+# - vars.RELEASE_APP_CLIENT_ID
 # - secrets.RELEASE_APP_PRIVATE_KEY
 #
 # The app token is needed because PRs and tags created with GITHUB_TOKEN do not
@@ -27,7 +27,7 @@ jobs:
         id: release-app
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Run Release Please
