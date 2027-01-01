@@ -2,7 +2,7 @@
 
 **Goal:** Publish the plugin as Workstreams on npm and list it in the Paseo registry.
 
-**Status:** 0.1.1 is the latest version on npm and in the registry listing. PR #7 (automatic notes keep earlier facts) is merged. Release PR #8 for 0.1.2 is open with CI and dry run green; do not merge it until the user approves.
+**Status:** 0.1.2 is on npm (PR #8 merged, per user). Not yet checked on npm or the registry listing in this thread. `package.json` still says 0.1.1. PR #7 (automatic notes keep earlier facts) is merged.
 
 **Key facts**
 - Plugin ID `workstreams`, npm package `paseo-plugin-workstreams`, repo `jmgilman/workstreams`.
@@ -10,4 +10,7 @@
 - The registry checks npm for new versions twice a day and reviews them itself; no new submission is needed per release.
 - Listing: https://paseo.sh/plugins/jmgilman/workstreams
 
-**Blockers:** None. 0.1.2 waits for the user's approval.
+**Decisions**
+- Minimum Paseo version stays `>=0.21.5` until the user approves a change.
+
+**Blockers:** None.
