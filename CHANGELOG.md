@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/jmgilman/workstreams/compare/v0.1.0...v0.1.1) (2027-01-01)
+
+
+### Features
+
+* add a plugin icon ([#5](https://github.com/jmgilman/workstreams/issues/5)) ([875fc88](https://github.com/jmgilman/workstreams/commit/875fc88c0b4a8d9ee045e3f8834d9f5158583771))
+
 ## 0.1.0 (2027-01-01)
 
 
